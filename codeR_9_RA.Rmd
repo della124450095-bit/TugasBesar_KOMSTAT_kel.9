@@ -1,0 +1,2144 @@
+---
+title: "Tugas Besar Komputasi Statistik: Pengembangan Fungsi R"
+subtitle: "Kode Lengkap - Harga Pangan Lampung dan Sumatera Selatan"
+author: "Kelompok 9 (isi nama anggota)"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = TRUE, message = TRUE)
+```
+
+# Persiapan: Konstanta dan Fungsi Bantu
+
+```{r konstanta}
+DAFTAR_KOMODITAS <- c(
+  "Eggs", "Garlic (medium)", "Meat (beef, first quality)", "Meat (chicken)",
+  "Oil (vegetable)", "Onions (shallot, medium)", "Rice (medium quality)",
+  "Sugar (local)"
+)
+DAFTAR_PROVINSI <- c("Lampung", "Sumatera Selatan")
+KOLOM_WAJIB <- c("tanggal", "tahun", "bulan", "provinsi", "kota", "pasar",
+                 "kategori", "komoditas", "harga")
+```
+
+## Fungsi bantu `uji()`
+
+```{r fungsi-uji}
+# ------------------------------------------------------------------------------
+# uji
+# Tujuan : menjalankan sebuah ekspresi dan melaporkan apakah ditolak (error)
+#          atau diterima, tanpa menghentikan proses Knit.
+# Argumen: label     = keterangan singkat kasus uji
+#          ekspresi  = kode yang diuji (dievaluasi di dalam tryCatch)
+# Output : tidak ada nilai kembali; hanya mencetak hasil
+# ------------------------------------------------------------------------------
+uji <- function(label, ekspresi) {
+  pesan <- tryCatch({ ekspresi; NULL }, error = function(e) conditionMessage(e))
+  cat(label, "\n")
+  if (is.null(pesan)) cat("  -> Diterima, tidak ada error\n\n")
+  else cat("  -> DITOLAK:", pesan, "\n\n")
+}
+```
+
+# Bagian 1: Wrangling Data
+
+## Fungsi 1: `bersihkan_wfp()`
+
+```{r fungsi-bersihkan}
+# ------------------------------------------------------------------------------
+# 1. bersihkan_wfp
+# Tujuan : membaca file WFP asli lalu menyaring provinsi, komoditas, satuan, dan
+#          periode, serta merapikan nama kolom dan teks.
+# Argumen: file      = path file CSV asli (wfp_food_prices_idn.csv)
+#          provinsi  = nama provinsi huruf besar seperti di file asli
+#          komoditas = vektor nama komoditas
+#          mulai     = tanggal awal data yang dipakai (format "YYYY-MM-DD")
+#          satuan    = satuan harga yang dipakai
+# Output : data.frame dengan kolom tanggal, tahun, bulan, provinsi, kota, pasar,
+#          latitude, longitude, kategori, komoditas, harga, penanda
+# ------------------------------------------------------------------------------
+bersihkan_wfp <- function(file,
+                          provinsi  = c("SUMATERA SELATAN", "LAMPUNG"),
+                          komoditas = DAFTAR_KOMODITAS,
+                          mulai     = "2020-01-01",
+                          satuan    = "KG") {
+  # --- validasi input ---
+  if (!is.character(file) || length(file) != 1) {
+    stop("'file' harus berupa satu path file (character)")
+  }
+  if (!file.exists(file)) stop("File tidak ditemukan: ", file)
+  mulai <- as.Date(mulai)
+
+  df <- read.csv(file, stringsAsFactors = FALSE)
+
+  wajib <- c("date", "admin1", "admin2", "market", "latitude", "longitude",
+             "category", "commodity", "unit", "priceflag", "price")
+  hilang <- setdiff(wajib, names(df))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+
+  # --- penyaringan ---
+  df$date <- as.Date(df$date)
+  terpilih <- !is.na(df$date) & df$date >= mulai &
+    df$admin1 %in% provinsi &
+    df$commodity %in% komoditas &
+    df$unit %in% satuan
+  df <- df[which(terpilih), ]
+  if (nrow(df) == 0) stop("Tidak ada data yang memenuhi kriteria penyaringan")
+
+  # --- merapikan kolom ---
+  hasil <- data.frame(
+    tanggal   = df$date,
+    tahun     = as.integer(format(df$date, "%Y")),
+    bulan     = as.integer(format(df$date, "%m")),
+    provinsi  = tools::toTitleCase(tolower(df$admin1)),
+    kota      = tools::toTitleCase(tolower(sub("^KOTA ", "", df$admin2))),
+    pasar     = df$market,
+    latitude  = df$latitude,
+    longitude = df$longitude,
+    kategori  = df$category,
+    komoditas = df$commodity,
+    harga     = df$price,
+    penanda   = df$priceflag,
+    stringsAsFactors = FALSE
+  )
+
+  # --- pemeriksaan kualitas ---
+  if (any(hasil$harga <= 0, na.rm = TRUE)) stop("Ditemukan harga <= 0")
+  dup <- duplicated(hasil[, c("tanggal", "pasar", "komoditas")])
+  if (any(dup)) {
+    warning(sum(dup), " baris duplikat dibuang")
+    hasil <- hasil[!dup, ]
+  }
+
+  hasil <- hasil[order(hasil$tanggal, hasil$provinsi, hasil$kota,
+                       hasil$pasar, hasil$komoditas), ]
+  rownames(hasil) <- NULL
+  return(hasil)
+}
+```
+
+## Fungsi 2: `lengkapi_bulan()`
+
+```{r fungsi-lengkapi}
+# ------------------------------------------------------------------------------
+# 2. lengkapi_bulan
+# Tujuan : membuat baris untuk setiap kombinasi pasar x komoditas x bulan dari
+#          bulan pertama sampai terakhir. Bulan yang tidak ada datanya muncul
+#          sebagai baris dengan harga NA (penanda = "hilang").
+# Argumen: data = keluaran bersihkan_wfp()
+# Output : data.frame dengan kolom yang sama ditambah 'ada_data' (TRUE/FALSE)
+# ------------------------------------------------------------------------------
+lengkapi_bulan <- function(data) {
+  wajib <- c("tanggal", "pasar", "komoditas", "harga", "penanda",
+             "provinsi", "kota", "latitude", "longitude", "kategori")
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+
+  data$ym <- format(data$tanggal, "%Y-%m")
+  awal    <- as.Date(format(min(data$tanggal), "%Y-%m-01"))
+  akhir   <- as.Date(format(max(data$tanggal), "%Y-%m-01"))
+  semua_ym <- format(seq(awal, akhir, by = "month"), "%Y-%m")
+
+  grid <- expand.grid(pasar = unique(data$pasar),
+                      komoditas = unique(data$komoditas),
+                      ym = semua_ym,
+                      stringsAsFactors = FALSE)
+
+  meta_pasar <- unique(data[, c("pasar", "provinsi", "kota", "latitude", "longitude")])
+  meta_kom   <- unique(data[, c("komoditas", "kategori")])
+  nilai      <- data[, c("pasar", "komoditas", "ym", "harga", "penanda")]
+
+  hasil <- merge(grid, nilai, by = c("pasar", "komoditas", "ym"), all.x = TRUE)
+  hasil <- merge(hasil, meta_pasar, by = "pasar")
+  hasil <- merge(hasil, meta_kom, by = "komoditas")
+
+  hasil$tanggal <- as.Date(paste0(hasil$ym, "-15"))
+  hasil$tahun   <- as.integer(format(hasil$tanggal, "%Y"))
+  hasil$bulan   <- as.integer(format(hasil$tanggal, "%m"))
+  hasil$ada_data <- !is.na(hasil$harga)
+  hasil$penanda[!hasil$ada_data] <- "hilang"
+
+  kolom <- c("tanggal", "tahun", "bulan", "provinsi", "kota", "pasar",
+             "latitude", "longitude", "kategori", "komoditas", "harga",
+             "penanda", "ada_data")
+  hasil <- hasil[order(hasil$tanggal, hasil$provinsi, hasil$kota,
+                       hasil$pasar, hasil$komoditas), kolom]
+  rownames(hasil) <- NULL
+  return(hasil)
+}
+```
+
+## Fungsi 3: `imputasi_harga()`
+
+```{r fungsi-imputasi}
+# ------------------------------------------------------------------------------
+# 3. imputasi_harga
+# Tujuan : mengisi harga yang hilang per kombinasi pasar x komoditas.
+# Argumen: data   = keluaran lengkapi_bulan()
+#          metode = "interpolasi"    : garis lurus antara bulan sebelum dan sesudah
+#                   "median_tahunan" : median harga pasar-komoditas yang sama
+#                                      pada tahun yang sama
+# Output : data.frame dengan tambahan kolom 'diimputasi' (TRUE untuk nilai buatan)
+# ------------------------------------------------------------------------------
+imputasi_harga <- function(data, metode = c("interpolasi", "median_tahunan")) {
+  metode <- match.arg(metode)
+
+  wajib <- c("tanggal", "tahun", "pasar", "komoditas", "harga")
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!any(is.na(data$harga))) warning("Tidak ada nilai hilang yang perlu diisi")
+
+  data <- data[order(data$pasar, data$komoditas, data$tanggal), ]
+  data$diimputasi <- FALSE
+  kunci <- paste(data$pasar, data$komoditas, sep = "||")
+
+  # Perulangan per kombinasi pasar x komoditas
+  for (k in unique(kunci)) {
+    idx    <- which(kunci == k)
+    h      <- data$harga[idx]
+    kosong <- is.na(h)
+    if (!any(kosong)) next
+
+    if (metode == "interpolasi") {
+      if (sum(!kosong) < 2) {
+        warning("Data terlalu sedikit untuk interpolasi: ", k)
+        next
+      }
+      tgl <- as.numeric(data$tanggal[idx])
+      baru <- approx(x = tgl[!kosong], y = h[!kosong],
+                     xout = tgl[kosong], rule = 2)$y
+    } else {
+      thn <- data$tahun[idx]
+      baru <- vapply(which(kosong), function(i) {
+        m <- median(h[thn == thn[i]], na.rm = TRUE)
+        if (is.na(m)) median(h, na.rm = TRUE) else m
+      }, numeric(1))
+    }
+
+    data$harga[idx[kosong]]      <- baru
+    data$diimputasi[idx[kosong]] <- TRUE
+  }
+
+  data <- data[order(data$tanggal, data$provinsi, data$kota,
+                     data$pasar, data$komoditas), ]
+  rownames(data) <- NULL
+  return(data)
+}
+```
+
+## Pengujian Bagian 1
+
+### Menjalankan seluruh alur
+
+```{r pengujian}
+file_raw <- "wfp_food_prices_idn.csv"
+
+data_bersih <- bersihkan_wfp(file_raw)
+cat("Setelah cleaning :", nrow(data_bersih), "baris\n")
+
+data_lengkap <- lengkapi_bulan(data_bersih)
+cat("Setelah dilengkapi:", nrow(data_lengkap), "baris,",
+    sum(!data_lengkap$ada_data), "harga kosong\n")
+
+data_final <- imputasi_harga(data_lengkap, metode = "interpolasi")
+cat("Setelah imputasi  :", sum(data_final$diimputasi), "nilai diisi,",
+    sum(is.na(data_final$harga)), "masih kosong\n")
+```
+
+### Contoh hasil imputasi
+
+```{r contoh}
+subset(data_final,
+       pasar == "Pasar Smep" & komoditas == "Rice (medium quality)" &
+         tanggal >= as.Date("2023-12-01") & tanggal <= as.Date("2024-07-31"),
+       select = c(tanggal, harga, diimputasi))
+```
+
+### Perbandingan dengan metode median tahunan
+
+```{r median}
+data_med <- imputasi_harga(data_lengkap, metode = "median_tahunan")
+cat("Median tahunan, harga beras Smep Feb 2024:",
+    subset(data_med, pasar == "Pasar Smep" &
+             komoditas == "Rice (medium quality)" &
+             tanggal == as.Date("2024-02-15"))$harga, "\n")
+```
+
+### Pengujian validasi
+
+```{r validasi}
+uji("1. File tidak ada", bersihkan_wfp("file_tidak_ada.csv"))
+uji("2. Metode imputasi tidak tersedia",
+    imputasi_harga(data_lengkap, metode = "mean"))
+uji("3. Kolom wajib tidak lengkap",
+    lengkapi_bulan(data_bersih[, c("tanggal", "harga")]))
+```
+
+### Simpan dataset final
+
+```{r simpan}
+write.csv(data_final, "harga_pangan_final_imputasi.csv", row.names = FALSE)
+cat("Tersimpan:", nrow(data_final), "baris\n")
+```
+
+# Bagian 2: Kelas `harga_pangan`
+
+## Pembanding: kelas S3 `harga_pangan_s3`
+
+```{r kelas-s3}
+# ------------------------------------------------------------------------------
+# harga_pangan_s3 (konstruktor S3)
+# Tujuan : membuat objek S3 berupa list(data, sumber) dengan atribut class.
+# Argumen: data   = data.frame dengan kolom wajib (lihat KOLOM_WAJIB)
+#          sumber = keterangan sumber data
+# Output : objek ber-class "harga_pangan_s3"
+# Catatan: validasi hanya berjalan saat objek dibuat.
+# ------------------------------------------------------------------------------
+harga_pangan_s3 <- function(data, sumber = "WFP Food Prices Indonesia") {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  hilang <- setdiff(KOLOM_WAJIB, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!is.numeric(data$harga) || any(is.na(data$harga)) || any(data$harga <= 0)) {
+    stop("Kolom 'harga' harus numerik, positif, dan tidak kosong")
+  }
+  obj <- list(data = data, sumber = sumber)
+  class(obj) <- "harga_pangan_s3"
+  return(obj)
+}
+
+# Method print untuk class S3 (fungsi generik print)
+print.harga_pangan_s3 <- function(x, ...) {
+  cat("<harga_pangan_s3>\n")
+  cat("Baris :", nrow(x$data), "\n")
+  cat("Pasar :", length(unique(x$data$pasar)), "\n")
+  invisible(x)
+}
+```
+
+## Kelas S4 `harga_pangan`
+
+### Fungsi validasi
+
+```{r validasi-s4}
+# ------------------------------------------------------------------------------
+# validasi_harga_pangan
+# Tujuan : memeriksa isi objek harga_pangan (kolom, tipe, nilai, provinsi,
+#          komoditas, duplikat, dan slot lainnya).
+# Argumen: object = objek S4 harga_pangan
+# Output : TRUE bila valid, selain itu vektor character berisi pesan galat
+# ------------------------------------------------------------------------------
+validasi_harga_pangan <- function(object) {
+  d <- object@data
+
+  hilang <- setdiff(c(KOLOM_WAJIB, "diimputasi"), names(d))
+  if (length(hilang) > 0) {
+    return(paste("Kolom wajib tidak ditemukan:", paste(hilang, collapse = ", ")))
+  }
+  if (nrow(d) == 0) return("Data tidak boleh kosong")
+
+  galat <- character(0)
+
+  if (!inherits(d$tanggal, "Date")) {
+    galat <- c(galat, "Kolom 'tanggal' harus bertipe Date")
+  }
+  if (!is.numeric(d$harga)) {
+    galat <- c(galat, "Kolom 'harga' harus numerik")
+  } else if (anyNA(d$harga)) {
+    galat <- c(galat, "Kolom 'harga' tidak boleh berisi NA; jalankan imputasi_harga() lebih dulu")
+  } else if (any(d$harga <= 0)) {
+    galat <- c(galat, "Kolom 'harga' harus lebih dari 0")
+  }
+
+  prov_salah <- setdiff(unique(d$provinsi), DAFTAR_PROVINSI)
+  if (length(prov_salah) > 0) {
+    galat <- c(galat, paste("Provinsi tidak valid:", paste(prov_salah, collapse = ", ")))
+  }
+  kom_salah <- setdiff(unique(d$komoditas), DAFTAR_KOMODITAS)
+  if (length(kom_salah) > 0) {
+    galat <- c(galat, paste("Komoditas tidak dikenal:", paste(kom_salah, collapse = ", ")))
+  }
+
+  if (!is.logical(d$diimputasi) || anyNA(d$diimputasi)) {
+    galat <- c(galat, "Kolom 'diimputasi' harus TRUE/FALSE tanpa NA")
+  }
+  if (anyDuplicated(d[, c("tanggal", "pasar", "komoditas")]) > 0) {
+    galat <- c(galat, "Ada baris duplikat (tanggal, pasar, komoditas)")
+  }
+
+  if (length(object@sumber) != 1) {
+    galat <- c(galat, "Slot 'sumber' harus berisi satu teks")
+  }
+  if (length(object@periode) != 2 || object@periode[1] > object@periode[2]) {
+    galat <- c(galat, "Slot 'periode' harus berisi tanggal awal <= tanggal akhir")
+  }
+  if (length(object@metode_imputasi) != 1 ||
+      !object@metode_imputasi %in% c("interpolasi", "median_tahunan", "tidak ada")) {
+    galat <- c(galat, "Slot 'metode_imputasi' harus salah satu dari: interpolasi, median_tahunan, tidak ada")
+  }
+
+  if (length(galat) == 0) return(TRUE)
+  return(galat)
+}
+```
+
+### Definisi kelas
+
+```{r kelas-s4}
+setClass("harga_pangan",
+         slots = c(data            = "data.frame",
+                   sumber          = "character",
+                   periode         = "Date",
+                   metode_imputasi = "character"),
+         validity = validasi_harga_pangan)
+```
+
+### Konstruktor
+
+```{r konstruktor-s4}
+# ------------------------------------------------------------------------------
+# buat_harga_pangan (konstruktor)
+# Tujuan : membuat objek harga_pangan dari data.frame. Slot 'periode' dihitung
+#          otomatis dari kolom tanggal, lalu new() menjalankan validasi.
+# Argumen: data            = data.frame dengan kolom wajib (keluaran
+#                            imputasi_harga())
+#          sumber          = keterangan sumber data
+#          metode_imputasi = metode yang dipakai pada imputasi_harga();
+#                            otomatis "tidak ada" bila tidak ada baris imputasi
+# Output : objek S4 harga_pangan
+# Catatan: bila kolom 'diimputasi' belum ada, ditambahkan dengan nilai FALSE.
+# ------------------------------------------------------------------------------
+buat_harga_pangan <- function(data,
+                              sumber = "WFP Food Prices Indonesia (sumber asli PIHPS BI/BPS)",
+                              metode_imputasi = c("interpolasi", "median_tahunan",
+                                                  "tidak ada")) {
+  metode_imputasi <- match.arg(metode_imputasi)
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  if (nrow(data) == 0) stop("'data' tidak boleh kosong")
+  if (!"tanggal" %in% names(data) || !inherits(data$tanggal, "Date")) {
+    stop("Kolom 'tanggal' wajib ada dan bertipe Date")
+  }
+  if (!"diimputasi" %in% names(data)) data$diimputasi <- FALSE
+  if (!any(data$diimputasi, na.rm = TRUE)) metode_imputasi <- "tidak ada"
+
+  new("harga_pangan",
+      data            = data,
+      sumber          = sumber,
+      periode         = range(data$tanggal),
+      metode_imputasi = metode_imputasi)
+}
+```
+
+### Method `show`
+
+```{r show-s4}
+setMethod("show", "harga_pangan", function(object) {
+  d <- object@data
+  cat("<harga_pangan> (S4)\n")
+  cat("Sumber    :", object@sumber, "\n")
+  cat("Periode   :", format(object@periode[1]), "s/d", format(object@periode[2]), "\n")
+  cat("Baris     :", nrow(d), "\n")
+  cat("Pasar     :", length(unique(d$pasar)), "pasar di",
+      length(unique(d$kota)), "kota,", length(unique(d$provinsi)), "provinsi\n")
+  cat("Komoditas :", length(unique(d$komoditas)), "\n")
+  cat("Diimputasi:", sum(d$diimputasi), "baris (",
+      round(100 * mean(d$diimputasi), 1), "% ), metode:",
+      object@metode_imputasi, "\n")
+})
+```
+
+### Fungsi bantu: `baca_data_final()`
+
+```{r fungsi-baca}
+# ------------------------------------------------------------------------------
+# baca_data_final
+# Tujuan : membaca CSV data bersih/imputasi menjadi data.frame siap pakai.
+# Argumen: file = path file CSV (kolom tanggal berformat YYYY-MM-DD)
+# Output : data.frame dengan kolom 'tanggal' bertipe Date dan kolom 'diimputasi'
+# Catatan: kolom 'harga_idr_per_kg' (dataset final lama) diganti nama 'harga'.
+# ------------------------------------------------------------------------------
+baca_data_final <- function(file) {
+  if (!is.character(file) || length(file) != 1) {
+    stop("'file' harus berupa satu path file (character)")
+  }
+  if (!file.exists(file)) stop("File tidak ditemukan: ", file)
+
+  df <- read.csv(file, stringsAsFactors = FALSE)
+  if ("harga_idr_per_kg" %in% names(df)) {
+    names(df)[names(df) == "harga_idr_per_kg"] <- "harga"
+  }
+  if (!("tanggal" %in% names(df))) stop("Kolom 'tanggal' tidak ditemukan")
+
+  df$tanggal <- as.Date(df$tanggal, format = "%Y-%m-%d")
+  if (any(is.na(df$tanggal))) {
+    stop("Ada tanggal yang tidak terbaca; gunakan format YYYY-MM-DD")
+  }
+  if (!("diimputasi" %in% names(df))) df$diimputasi <- FALSE
+  return(df)
+}
+```
+
+## Pengujian Bagian 2
+
+### Membuat objek
+
+```{r buat-objek}
+hp4 <- buat_harga_pangan(data_final, metode_imputasi = "interpolasi")
+hp4
+
+hp3 <- harga_pangan_s3(data_final)
+hp3
+```
+
+#### Mengakses slot dan isi objek
+
+```{r akses}
+hp4@periode
+hp4@sumber
+hp3$sumber
+slotNames("harga_pangan")
+```
+
+#### Membaca ulang dataset yang disimpan
+
+```{r uji-baca-ulang}
+data_baca <- baca_data_final("harga_pangan_final_imputasi.csv")
+cat("Baris sama      :", nrow(data_baca) == nrow(data_final), "\n")
+cat("Harga sama      :", isTRUE(all.equal(data_baca$harga, data_final$harga)), "\n")
+cat("Tanggal bertipe :", class(data_baca$tanggal), "\n")
+buat_harga_pangan(data_baca, metode_imputasi = "interpolasi")
+```
+
+### Uji 1: input salah ditolak saat objek dibuat
+
+```{r uji-input-salah}
+d <- data_final; d$harga[1] <- -500
+uji("1a. Harga negatif (S3)", harga_pangan_s3(d))
+uji("1b. Harga negatif (S4)", buat_harga_pangan(d))
+
+d <- data_final; d$harga[1] <- NA
+uji("2. Harga NA (S4)", buat_harga_pangan(d))
+
+d <- data_final; d$komoditas[1] <- "Cabai"
+uji("3. Komoditas tidak dikenal (S4)", buat_harga_pangan(d))
+
+d <- data_final; d$provinsi[1] <- "Jawa Barat"
+uji("4. Provinsi tidak valid (S4)", buat_harga_pangan(d))
+
+d <- rbind(data_final, data_final[1, ])
+uji("5. Baris duplikat (S4)", buat_harga_pangan(d))
+
+uji("6. Kolom 'pasar' hilang (S4)",
+    buat_harga_pangan(data_final[, setdiff(names(data_final), "pasar")]))
+
+d <- data_final; d$tanggal <- as.character(d$tanggal)
+uji("7. Tanggal bertipe teks (S4)", buat_harga_pangan(d))
+
+uji("8. Input bukan data.frame (S4)", buat_harga_pangan(list(a = 1)))
+
+uji("9. Metode imputasi tidak tersedia (S4)",
+    buat_harga_pangan(data_final, metode_imputasi = "mean"))
+```
+
+### Uji 2: objek diubah setelah dibuat
+
+```{r uji-ubah-s3}
+hp3_salin <- hp3
+
+hp3_salin$data$harga[1] <- -500    # nilai tidak masuk akal, tetap lolos
+min(hp3_salin$data$harga)
+
+hp3_salin$data <- "ngawur"         # tipe salah, tetap lolos
+class(hp3_salin$data)
+```
+
+#### Mengubah isi objek S4
+
+```{r uji-ubah-s4}
+hp4_salin <- hp4
+
+# Tipe salah ditolak langsung oleh slot bertipe
+uji("S4: data <- 'ngawur'", hp4_salin@data <- "ngawur")
+uji("S4: sumber <- 12345", hp4_salin@sumber <- 12345)
+uji("S4: periode <- 'kemarin'", hp4_salin@periode <- "kemarin")
+
+# Tipe benar (masih data.frame) tetapi nilai salah: lolos, karena validity
+# tidak dijalankan otomatis saat slot diubah
+hp4_salin@data$harga[1] <- -500
+cat("Harga terkecil setelah diubah:", min(hp4_salin@data$harga), "\n\n")
+
+# validObject() menangkapnya
+uji("S4 yang sudah rusak, setelah validObject()", validObject(hp4_salin))
+```
+
+# Bagian 3: Fungsi Analisis dan Fungsi Generik
+
+## Fungsi 4: `hitung_cv()`
+
+```{r fungsi-cv}
+# ------------------------------------------------------------------------------
+# 4. hitung_cv
+# Tujuan : menghitung koefisien variasi (persen) = simpangan baku / rata-rata x 100
+# Argumen: x     = vektor numerik (harga)
+#          na.rm = TRUE membuang NA sebelum dihitung
+# Output : satu angka (persen); NA bila na.rm = FALSE dan x memuat NA
+# ------------------------------------------------------------------------------
+hitung_cv <- function(x, na.rm = TRUE) {
+  if (!is.numeric(x)) stop("'x' harus numerik")
+  if (na.rm) x <- x[!is.na(x)]
+  if (length(x) < 2) stop("Perlu minimal 2 nilai untuk menghitung CV")
+  if (anyNA(x)) return(NA_real_)
+  m <- mean(x)
+  if (m <= 0) stop("Rata-rata harus positif agar CV bermakna")
+  return(sd(x) / m * 100)
+}
+```
+
+## Fungsi 5: `deteksi_outlier()`
+
+```{r fungsi-outlier}
+# ------------------------------------------------------------------------------
+# 5. deteksi_outlier
+# Tujuan : menandai nilai pencilan pada sebuah vektor numerik.
+# Argumen: x      = vektor numerik (NA boleh ada; hasilnya FALSE)
+#          metode = "iqr" atau "zscore"
+#          ambang = k untuk IQR (bawaan 1.5) atau batas |z| (bawaan 3)
+# Output : vektor logical sepanjang x, TRUE bila pencilan
+# ------------------------------------------------------------------------------
+deteksi_outlier <- function(x, metode = c("iqr", "zscore"), ambang = NULL) {
+  metode <- match.arg(metode)
+  if (!is.numeric(x)) stop("'x' harus numerik")
+  if (is.null(ambang)) ambang <- if (metode == "iqr") 1.5 else 3
+  if (!is.numeric(ambang) || length(ambang) != 1 || ambang <= 0) {
+    stop("'ambang' harus satu angka positif")
+  }
+
+  hasil <- rep(FALSE, length(x))
+  ada <- !is.na(x)
+  if (sum(ada) < 4) {
+    warning("Nilai tidak NA kurang dari 4, tidak ada yang ditandai")
+    return(hasil)
+  }
+  v <- x[ada]
+
+  if (metode == "iqr") {
+    q <- quantile(v, probs = c(0.25, 0.75), names = FALSE)
+    iqr <- q[2] - q[1]
+    if (iqr == 0) {
+      warning("IQR = 0 (sebagian besar nilai sama), semua nilai yang berbeda ",
+              "akan ditandai. Pertimbangkan metode = \"zscore\"")
+    }
+    hasil[ada] <- v < q[1] - ambang * iqr | v > q[2] + ambang * iqr
+  } else {
+    s <- sd(v)
+    if (s == 0) return(hasil)
+    hasil[ada] <- abs(v - mean(v)) / s > ambang
+  }
+  return(hasil)
+}
+```
+
+## Fungsi 6: `perubahan_bulanan()`
+
+```{r fungsi-perubahan}
+# ------------------------------------------------------------------------------
+# 6. perubahan_bulanan
+# Tujuan : menghitung persentase perubahan harga dari bulan sebelumnya per
+#          kombinasi pasar x komoditas. NA bila bulan itu atau bulan
+#          sebelumnya hasil imputasi.
+# Argumen: data = data.frame bulanan lengkap (keluaran imputasi_harga())
+# Output : data.frame dengan tambahan kolom 'perubahan' (persen)
+# ------------------------------------------------------------------------------
+perubahan_bulanan <- function(data) {
+  wajib <- c("tanggal", "provinsi", "kota", "pasar", "komoditas", "harga",
+             "diimputasi")
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+
+  data <- data[order(data$pasar, data$komoditas, data$tanggal), ]
+  data$perubahan <- NA_real_
+  kunci <- paste(data$pasar, data$komoditas, sep = "||")
+
+  for (k in unique(kunci)) {
+    idx <- which(kunci == k)
+    n <- length(idx)
+    if (n < 2) next
+    h   <- data$harga[idx]
+    imp <- data$diimputasi[idx]
+    p   <- c(NA, (h[-1] - h[-n]) / h[-n] * 100)
+    p[c(TRUE, imp[-1] | imp[-n])] <- NA
+    data$perubahan[idx] <- p
+  }
+
+  data <- data[order(data$tanggal, data$provinsi, data$kota,
+                     data$pasar, data$komoditas), ]
+  rownames(data) <- NULL
+  return(data)
+}
+```
+
+## Fungsi 7: `agregat_wilayah()`
+
+```{r fungsi-agregat}
+# ------------------------------------------------------------------------------
+# 7. agregat_wilayah
+# Tujuan : meringkas harga per wilayah x komoditas (n, min, rata-rata, median,
+#          maks, CV rata-rata antar pasar).
+# Argumen: data           = data.frame dengan kolom wajib dan 'diimputasi'
+#          tingkat        = "provinsi", "kota", atau "semua" (satu kelompok)
+#          komoditas      = NULL (semua) atau vektor nama komoditas
+#          pakai_imputasi = FALSE membuang baris hasil imputasi
+# Output : data.frame dengan kolom wilayah, komoditas, n_pasar, n_obs, min,
+#          rata_rata, median, maks, cv
+# ------------------------------------------------------------------------------
+agregat_wilayah <- function(data,
+                            tingkat = c("provinsi", "kota", "semua"),
+                            komoditas = NULL,
+                            pakai_imputasi = TRUE) {
+  tingkat <- match.arg(tingkat)
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  wajib <- c("pasar", "komoditas", "harga")
+  if (tingkat != "semua") wajib <- c(wajib, tingkat)
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+
+  if (!pakai_imputasi) {
+    if (!"diimputasi" %in% names(data)) stop("Kolom 'diimputasi' tidak ditemukan")
+    data <- data[!data$diimputasi, ]
+  }
+  if (!is.null(komoditas)) {
+    asing <- setdiff(komoditas, unique(data$komoditas))
+    if (length(asing) > 0) {
+      stop("Komoditas tidak ditemukan: ", paste(asing, collapse = ", "))
+    }
+    data <- data[data$komoditas %in% komoditas, ]
+  }
+  if (nrow(data) == 0) stop("Tidak ada data setelah penyaringan")
+
+  data$wilayah <- if (tingkat == "semua") "Semua" else data[[tingkat]]
+  kunci <- paste(data$wilayah, data$komoditas, sep = "||")
+
+  hasil <- do.call(rbind, lapply(unique(kunci), function(k) {
+    d <- data[kunci == k, ]
+    cv_pasar <- vapply(split(d$harga, d$pasar), hitung_cv, numeric(1))
+    data.frame(wilayah   = d$wilayah[1],
+               komoditas = d$komoditas[1],
+               n_pasar   = length(unique(d$pasar)),
+               n_obs     = nrow(d),
+               min       = min(d$harga),
+               rata_rata = mean(d$harga),
+               median    = median(d$harga),
+               maks      = max(d$harga),
+               cv        = mean(cv_pasar),
+               stringsAsFactors = FALSE)
+  }))
+
+  hasil <- hasil[order(hasil$komoditas, hasil$wilayah), ]
+  rownames(hasil) <- NULL
+  return(hasil)
+}
+```
+
+## Metode untuk kelas S4 `harga_pangan`
+
+### `summary`
+
+```{r metode-summary}
+setMethod("summary", "harga_pangan", function(object, pakai_imputasi = TRUE, ...) {
+  hasil <- agregat_wilayah(object@data, tingkat = "semua",
+                           pakai_imputasi = pakai_imputasi)
+  hasil$wilayah <- NULL
+  return(hasil)
+})
+```
+
+### `status` (fungsi generik baru)
+
+```{r metode-status}
+invisible(setGeneric("status", function(object, ...) standardGeneric("status")))
+
+setMethod("status", "harga_pangan",
+  function(object, metode = c("zscore", "iqr"), ambang = NULL, ...) {
+  metode <- match.arg(metode)
+  d <- object@data
+
+  bulan_imp <- sort(unique(format(d$tanggal[d$diimputasi], "%Y-%m")))
+
+  # Pencilan dicari pada perubahan bulanan, per komoditas
+  p <- perubahan_bulanan(d)
+  tanda <- rep(FALSE, nrow(p))
+  for (k in unique(p$komoditas)) {
+    i <- which(p$komoditas == k)
+    tanda[i] <- suppressWarnings(
+      deteksi_outlier(p$perubahan[i], metode = metode, ambang = ambang))
+  }
+  out <- p[tanda, c("tanggal", "pasar", "komoditas", "harga", "perubahan")]
+  out <- out[order(-abs(out$perubahan)), ]
+  out$perubahan <- round(out$perubahan, 2)
+  rownames(out) <- NULL
+
+  hasil <- list(n_baris         = nrow(d),
+                n_imputasi      = sum(d$diimputasi),
+                persen_imputasi = 100 * mean(d$diimputasi),
+                bulan_imputasi  = bulan_imp,
+                metode          = metode,
+                n_dicek         = sum(!is.na(p$perubahan)),
+                n_outlier       = nrow(out),
+                outlier         = out)
+  class(hasil) <- "status_harga_pangan"
+  return(hasil)
+})
+
+print.status_harga_pangan <- function(x, n_tampil = 5, ...) {
+  cat("Status data harga pangan\n")
+  cat("Baris total      :", x$n_baris, "\n")
+  cat("Baris diimputasi :", x$n_imputasi, "(", round(x$persen_imputasi, 1), "% )\n")
+  cat("Bulan diimputasi :",
+      if (length(x$bulan_imputasi) > 0) paste(x$bulan_imputasi, collapse = ", ") else "-",
+      "\n")
+  cat("Pencilan         :", x$n_outlier, "dari", x$n_dicek,
+      "perubahan bulanan (metode", x$metode, ")\n")
+  if (x$n_outlier > 0) {
+    cat("Terbesar:\n")
+    print(head(x$outlier, n_tampil), row.names = FALSE)
+  }
+  invisible(x)
+}
+```
+
+### `bandingkan` (fungsi generik baru)
+
+```{r metode-bandingkan}
+invisible(setGeneric("bandingkan", function(object, ...) standardGeneric("bandingkan")))
+
+setMethod("bandingkan", "harga_pangan",
+  function(object, a, b, komoditas = "Rice (medium quality)",
+           tingkat = c("provinsi", "kota"), ...) {
+    tingkat <- match.arg(tingkat)
+    if (missing(a) || missing(b)) stop("Isi 'a' dan 'b' dengan nama wilayah")
+    if (identical(a, b)) stop("'a' dan 'b' harus berbeda")
+    d <- object@data
+    if (length(komoditas) != 1 || !komoditas %in% d$komoditas) {
+      stop("Komoditas tidak ditemukan. Pilihan: ",
+           paste(sort(unique(d$komoditas)), collapse = "; "))
+    }
+    tersedia <- sort(unique(d[[tingkat]]))
+    asing <- setdiff(c(a, b), tersedia)
+    if (length(asing) > 0) {
+      stop("Wilayah tidak ditemukan pada tingkat '", tingkat, "': ",
+           paste(asing, collapse = ", "), ". Tersedia: ",
+           paste(tersedia, collapse = "; "))
+    }
+    d <- d[d$komoditas == komoditas, ]
+
+    stat  <- agregat_wilayah(d, tingkat = tingkat, komoditas = komoditas)
+    tabel <- stat[match(c(a, b), stat$wilayah),
+                  c("wilayah", "n_pasar", "rata_rata", "median", "cv")]
+    tabel$rata_rata <- round(tabel$rata_rata)
+    tabel$median    <- round(tabel$median)
+    tabel$cv        <- round(tabel$cv, 2)
+    rownames(tabel) <- NULL
+
+    # Deret bulanan rata-rata tiap wilayah + penanda imputasi
+    deret <- function(w) {
+      x <- d[d[[tingkat]] == w, ]
+      data.frame(tanggal = sort(unique(x$tanggal)),
+                 harga   = as.numeric(tapply(x$harga, x$tanggal, mean)),
+                 imp     = as.logical(tapply(x$diimputasi, x$tanggal, any)))
+    }
+    sa <- deret(a)
+    sb <- deret(b)
+    sama <- merge(sa, sb, by = "tanggal", suffixes = c("_a", "_b"))
+
+    kor_tingkat <- cor(sama$harga_a, sama$harga_b)
+
+    n  <- nrow(sama)
+    pa <- (sama$harga_a[-1] - sama$harga_a[-n]) / sama$harga_a[-n] * 100
+    pb <- (sama$harga_b[-1] - sama$harga_b[-n]) / sama$harga_b[-n] * 100
+    buang <- sama$imp_a[-1] | sama$imp_a[-n] | sama$imp_b[-1] | sama$imp_b[-n]
+    kor_perubahan <- cor(pa[!buang], pb[!buang])
+
+    rata_a <- mean(d$harga[d[[tingkat]] == a])
+    rata_b <- mean(d$harga[d[[tingkat]] == b])
+
+    hasil <- list(komoditas     = komoditas,
+                  tingkat       = tingkat,
+                  a             = a,
+                  b             = b,
+                  tabel         = tabel,
+                  selisih_rp    = rata_a - rata_b,
+                  selisih_pct   = (rata_a - rata_b) / rata_b * 100,
+                  kor_tingkat   = kor_tingkat,
+                  kor_perubahan = kor_perubahan)
+    class(hasil) <- "perbandingan_harga"
+    return(hasil)
+  })
+
+print.perbandingan_harga <- function(x, ...) {
+  cat("Perbandingan harga", x$komoditas, "(tingkat", x$tingkat, ")\n\n")
+  print(x$tabel, row.names = FALSE)
+  cat("\nSelisih rata-rata (", x$a, " - ", x$b, "): Rp ",
+      format(round(x$selisih_rp), big.mark = ".", decimal.mark = ","),
+      " (", round(x$selisih_pct, 2), "% terhadap ", x$b, ")\n", sep = "")
+  cat("Korelasi tingkat harga     :", round(x$kor_tingkat, 3), "\n")
+  cat("Korelasi perubahan bulanan :", round(x$kor_perubahan, 3), "\n")
+  invisible(x)
+}
+```
+
+## Pengujian Bagian 3
+
+### `hitung_cv()` dengan angka yang bisa dicek tangan
+
+```{r uji-cv}
+hitung_cv(c(10, 12, 14))                  # 16.67
+hitung_cv(c(10, NA, 12, 14))              # NA dibuang, hasil sama
+hitung_cv(c(10, NA, 12, 14), na.rm = FALSE)
+
+uji("CV: x bukan numerik", hitung_cv("a"))
+uji("CV: hanya satu nilai", hitung_cv(5))
+uji("CV: rata-rata tidak positif", hitung_cv(c(-1, 1)))
+```
+
+### `deteksi_outlier()` dengan angka yang bisa dicek tangan
+
+```{r uji-outlier}
+x <- c(10, 11, 12, 13, 14, 50)
+deteksi_outlier(x)                        # hanya nilai ke-6 TRUE
+
+# Metode z-score: rata-rata = 18,33 dan simpangan baku = 15,58, sehingga
+# z untuk 50 = (50 - 18,33) / 15,58 = 2,03. Nilai itu di bawah batas 3,
+# jadi tidak ditandai: nilai ekstrem ikut mendongkrak simpangan baku.
+deteksi_outlier(x, metode = "zscore")
+deteksi_outlier(x, metode = "zscore", ambang = 2)
+
+uji("Outlier: metode tidak tersedia", deteksi_outlier(x, metode = "median"))
+uji("Outlier: ambang negatif", deteksi_outlier(x, ambang = -1))
+
+# Kurang dari 4 nilai: tidak error, tetapi memberi peringatan dan tidak
+# menandai apa pun
+deteksi_outlier(c(1, 2, 3))
+
+# IQR = 0: hampir semua nilai sama, nilai yang berbeda otomatis ditandai
+deteksi_outlier(c(5, 5, 5, 5, 5, 5, 5, 6))
+```
+
+### `agregat_wilayah()`
+
+```{r uji-agregat}
+agregat_wilayah(data_final, tingkat = "provinsi",
+                komoditas = "Rice (medium quality)")
+
+agregat_wilayah(data_final, tingkat = "kota",
+                komoditas = c("Rice (medium quality)", "Eggs"))
+
+# Tanpa baris hasil imputasi
+agregat_wilayah(data_final, tingkat = "provinsi",
+                komoditas = "Rice (medium quality)", pakai_imputasi = FALSE)
+
+uji("Agregat: komoditas tidak ada",
+    agregat_wilayah(data_final, tingkat = "provinsi", komoditas = "Cabai"))
+uji("Agregat: kolom tidak lengkap",
+    agregat_wilayah(data_final[, c("pasar", "harga")]))
+```
+
+### `summary` dan `status`
+
+```{r uji-summary}
+summary(hp4)
+```
+
+#### `status()` dengan z-score (bawaan)
+
+```{r uji-status}
+status(hp4)
+status(hp4, ambang = 4)
+```
+
+#### `status()` dengan metode IQR
+
+```{r uji-status-iqr}
+status(hp4, metode = "iqr")
+```
+
+### `bandingkan`
+
+```{r uji-bandingkan}
+bandingkan(hp4, a = "Lampung", b = "Sumatera Selatan")
+
+bandingkan(hp4, a = "Bandar Lampung", b = "Palembang",
+           komoditas = "Meat (chicken)", tingkat = "kota")
+
+uji("Bandingkan: wilayah b tidak diisi", bandingkan(hp4, a = "Lampung"))
+uji("Bandingkan: wilayah tidak ada", bandingkan(hp4, a = "Lampung", b = "Jambi"))
+uji("Bandingkan: a sama dengan b", bandingkan(hp4, a = "Lampung", b = "Lampung"))
+```
+
+# Bagian 4: Fungsi Rekursif
+
+## Fungsi 8: `ema_rekursif()`
+
+```{r fungsi-ema}
+# ------------------------------------------------------------------------------
+# 8. ema_rekursif
+# Tujuan : menghitung rata-rata bergerak eksponensial secara rekursif.
+# Argumen: x     = vektor numerik berurutan waktu (tanpa NA)
+#          alpha = faktor penghalus, 0 < alpha <= 1 (bawaan 0.3)
+# Output : vektor numerik sepanjang x
+# Rekursi: ema(x[1..n]) = ema(x[1..n-1]) + satu nilai baru
+# Berhenti: bila panjang x = 1, hasilnya x itu sendiri
+# ------------------------------------------------------------------------------
+ema_rekursif <- function(x, alpha = 0.3) {
+  if (!is.numeric(x)) stop("'x' harus numerik")
+  if (anyNA(x)) stop("'x' tidak boleh berisi NA")
+  if (!is.numeric(alpha) || length(alpha) != 1 || alpha <= 0 || alpha > 1) {
+    stop("'alpha' harus satu angka di antara 0 (tidak termasuk) dan 1")
+  }
+  n <- length(x)
+  if (n == 0) stop("'x' tidak boleh kosong")
+  if (n > 1000) stop("'x' terlalu panjang untuk versi rekursif, pakai ema_iteratif()")
+
+  if (n == 1) {                                  # kondisi berhenti
+    return(x)
+  }
+  sebelumnya <- ema_rekursif(x[-n], alpha)       # pemanggilan diri sendiri
+  baru <- alpha * x[n] + (1 - alpha) * sebelumnya[n - 1]
+  return(c(sebelumnya, baru))
+}
+```
+
+## Fungsi 9: `ema_iteratif()` (pembanding)
+
+```{r fungsi-ema-iteratif}
+# ------------------------------------------------------------------------------
+# 9. ema_iteratif
+# Tujuan : EMA dengan perulangan, sebagai pembanding ema_rekursif().
+# Argumen: x, alpha (sama seperti ema_rekursif)
+# Output : vektor numerik sepanjang x
+# ------------------------------------------------------------------------------
+ema_iteratif <- function(x, alpha = 0.3) {
+  if (!is.numeric(x)) stop("'x' harus numerik")
+  if (anyNA(x)) stop("'x' tidak boleh berisi NA")
+  if (!is.numeric(alpha) || length(alpha) != 1 || alpha <= 0 || alpha > 1) {
+    stop("'alpha' harus satu angka di antara 0 (tidak termasuk) dan 1")
+  }
+  if (length(x) == 0) stop("'x' tidak boleh kosong")
+  hasil <- numeric(length(x))
+  hasil[1] <- x[1]
+  for (t in seq_along(x)[-1]) {
+    hasil[t] <- alpha * x[t] + (1 - alpha) * hasil[t - 1]
+  }
+  return(hasil)
+}
+```
+
+## Metode generik `haluskan` untuk kelas `harga_pangan`
+
+```{r metode-haluskan}
+invisible(setGeneric("haluskan", function(object, ...) standardGeneric("haluskan")))
+
+setMethod("haluskan", "harga_pangan",
+  function(object, komoditas = "Rice (medium quality)",
+           tingkat = c("provinsi", "kota"), alpha = 0.3, ...) {
+    tingkat <- match.arg(tingkat)
+    d <- object@data
+    if (length(komoditas) != 1 || !komoditas %in% d$komoditas) {
+      stop("Komoditas tidak ditemukan. Pilihan: ",
+           paste(sort(unique(d$komoditas)), collapse = "; "))
+    }
+    d <- d[d$komoditas == komoditas, ]
+    d$wilayah <- d[[tingkat]]
+
+    hasil <- do.call(rbind, lapply(sort(unique(d$wilayah)), function(w) {
+      x <- d[d$wilayah == w, ]
+      tgl <- sort(unique(x$tanggal))
+      h <- as.numeric(tapply(x$harga, x$tanggal, mean))
+      data.frame(wilayah = w, tanggal = tgl, harga = h,
+                 ema = ema_rekursif(h, alpha), stringsAsFactors = FALSE)
+    }))
+    rownames(hasil) <- NULL
+    return(hasil)
+  })
+```
+
+## Pengujian Bagian 4
+
+### Contoh yang bisa dihitung tangan
+
+```{r uji-ema-tangan}
+ema_rekursif(c(10, 20, 30), alpha = 0.5)    # 10.0 15.0 22.5
+ema_iteratif(c(10, 20, 30), alpha = 0.5)
+ema_rekursif(7)                              # satu nilai: langsung berhenti
+
+uji("EMA: ada NA", ema_rekursif(c(10, NA, 30)))
+uji("EMA: alpha = 0", ema_rekursif(c(10, 20), alpha = 0))
+uji("EMA: x bukan numerik", ema_rekursif("a"))
+uji("EMA: x kosong", ema_rekursif(numeric(0)))
+uji("EMA: x terlalu panjang", ema_rekursif(1:2000))
+```
+
+### Versi rekursif sama dengan versi iteratif
+
+```{r uji-ema-sama}
+beras_smep <- subset(data_final, pasar == "Pasar Smep" &
+                       komoditas == "Rice (medium quality)")
+x <- beras_smep$harga[order(beras_smep$tanggal)]
+cat("Panjang deret:", length(x), "bulan\n")
+all.equal(ema_rekursif(x, 0.3), ema_iteratif(x, 0.3))   # TRUE
+```
+
+### Pada data harga
+
+```{r uji-haluskan}
+hasil_ema <- haluskan(hp4, komoditas = "Rice (medium quality)", alpha = 0.3)
+head(hasil_ema, 6)
+```
+
+#### Grafik hasil `haluskan()`
+
+```{r uji-haluskan-grafik, fig.width=8, fig.height=4.5}
+lam <- hasil_ema[hasil_ema$wilayah == "Lampung", ]
+ema_halus <- haluskan(hp4, komoditas = "Rice (medium quality)", alpha = 0.1)
+ema_halus <- ema_halus[ema_halus$wilayah == "Lampung", ]
+
+mar_lama <- par(mar = c(4.5, 7, 3, 1))
+plot(lam$tanggal, lam$harga, type = "l", col = "grey60", lwd = 1.5, yaxt = "n",
+     xlab = "Tanggal", ylab = "",
+     main = "Harga beras Lampung dan EMA")
+ticks <- pretty(range(lam$harga))
+axis(2, at = ticks, las = 1,
+     labels = format(ticks, big.mark = ".", decimal.mark = ",", scientific = FALSE))
+title(ylab = "Harga (Rp/kg)", line = 5.5)
+lines(lam$tanggal, lam$ema, col = "#1b6ca8", lwd = 2)
+lines(ema_halus$tanggal, ema_halus$ema, col = "#d1495b", lwd = 2)
+legend("topleft", bty = "n", lwd = c(1.5, 2, 2),
+       col = c("grey60", "#1b6ca8", "#d1495b"),
+       legend = c("Harga asli", "EMA alpha = 0,3", "EMA alpha = 0,1"))
+par(mar_lama)
+```
+
+#### Masukan salah pada `haluskan()`
+
+```{r uji-haluskan-salah}
+uji("Haluskan: komoditas tidak ada", haluskan(hp4, komoditas = "Cabai"))
+uji("Haluskan: alpha di luar batas", haluskan(hp4, alpha = 2))
+```
+
+# Bagian 5: Visualisasi
+
+## Fungsi bantu grafik
+
+```{r visual-bantu}
+# Nama komoditas dalam bahasa Indonesia agar label grafik mudah dibaca
+NAMA_KOMODITAS <- c(
+  "Eggs" = "Telur", "Garlic (medium)" = "Bawang putih",
+  "Meat (beef, first quality)" = "Daging sapi", "Meat (chicken)" = "Daging ayam",
+  "Oil (vegetable)" = "Minyak goreng", "Onions (shallot, medium)" = "Bawang merah",
+  "Rice (medium quality)" = "Beras", "Sugar (local)" = "Gula"
+)
+
+nama_id <- function(x) {
+  hasil <- unname(NAMA_KOMODITAS[x])
+  hasil[is.na(hasil)] <- x[is.na(hasil)]
+  return(hasil)
+}
+
+# Label sumbu harga dalam ribuan rupiah, mis. 12000 menjadi "12"
+format_ribu <- function(x) {
+  format(x / 1000, big.mark = ".", decimal.mark = ",", scientific = FALSE)
+}
+
+# Menggambar blok abu-abu pada bulan yang nilainya hasil imputasi.
+# Dipanggil setelah plot() dibuat, sebelum garis digambar.
+blok_imputasi <- function(d) {
+  tgl <- sort(unique(d$tanggal[d$diimputasi]))
+  if (length(tgl) == 0) return(invisible(NULL))
+  # bulan yang berurutan (selisih <= 31 hari) digabung menjadi satu blok
+  kelompok <- cumsum(c(1, diff(as.numeric(tgl)) > 31))
+  usr <- par("usr")
+  for (g in unique(kelompok)) {
+    t <- as.numeric(tgl[kelompok == g])
+    rect(min(t) - 15, usr[3], max(t) + 15, usr[4], col = "grey85", border = NA)
+  }
+  invisible(NULL)
+}
+
+cek_komoditas <- function(d, komoditas) {
+  if (length(komoditas) != 1 || !komoditas %in% d$komoditas) {
+    stop("Komoditas tidak ditemukan. Pilihan: ",
+         paste(sort(unique(d$komoditas)), collapse = "; "))
+  }
+  invisible(TRUE)
+}
+```
+
+## Enam fungsi penggambar
+
+```{r visual-fungsi}
+# 1. Garis rata-rata harga satu komoditas (sama dengan versi Bagian 3)
+gambar_garis <- function(x, komoditas, tingkat, main = NULL, ...) {
+  d <- x@data[x@data$komoditas == komoditas, ]
+  d$wilayah <- d[[tingkat]]
+  rata <- aggregate(harga ~ wilayah + tanggal, data = d, FUN = mean)
+  imp  <- aggregate(diimputasi ~ wilayah + tanggal, data = d, FUN = all)
+  rata <- merge(rata, imp, by = c("wilayah", "tanggal"))
+
+  wil   <- sort(unique(rata$wilayah))
+  warna <- hcl.colors(length(wil), "Dark 3")
+  if (is.null(main)) {
+    main <- paste("Rata-rata harga", tolower(nama_id(komoditas)), "per", tingkat)
+  }
+
+  op <- par(mar = c(4.5, 4.5, 3, 1)); on.exit(par(op))
+  plot(range(rata$tanggal), range(rata$harga), type = "n",
+       xlab = "Tanggal", ylab = "Harga (Rp ribu/kg)", yaxt = "n", main = main, ...)
+  ticks <- pretty(range(rata$harga))
+  axis(2, at = ticks, labels = format_ribu(ticks), las = 1)
+  for (i in seq_along(wil)) {
+    r <- rata[rata$wilayah == wil[i], ]
+    r <- r[order(r$tanggal), ]
+    lines(r$tanggal, r$harga, col = warna[i], lwd = 2)
+    points(r$tanggal[r$diimputasi], r$harga[r$diimputasi],
+           col = warna[i], pch = 1, cex = 1.2)
+  }
+  legend("topleft", bty = "n",
+         legend = c(wil, "Hasil imputasi"),
+         col    = c(warna, "black"),
+         lwd    = c(rep(2, length(wil)), NA),
+         pch    = c(rep(NA, length(wil)), 1))
+}
+
+# 2. Heatmap CV: komoditas (baris) x kota (kolom), diurutkan dari yang
+#    CV rata-ratanya paling tinggi di bagian atas
+gambar_heatmap_cv <- function(x, main = NULL) {
+  ag <- agregat_wilayah(x@data, tingkat = "kota")
+  m  <- tapply(ag$cv, list(ag$komoditas, ag$wilayah), mean)
+  m  <- m[order(rowMeans(m), decreasing = TRUE), , drop = FALSE]
+  nk <- ncol(m); nm <- nrow(m)
+  z  <- t(m)[, nm:1, drop = FALSE]     # baris pertama m berada di atas
+
+  if (is.null(main)) main <- "Koefisien variasi (CV, %) harga per kota dan komoditas"
+  op <- par(mar = c(5, 8, 3, 1)); on.exit(par(op))
+  image(1:nk, 1:nm, z, col = hcl.colors(30, "YlOrRd", rev = TRUE),
+        xaxt = "n", yaxt = "n", xlab = "", ylab = "", main = main)
+  axis(1, at = 1:nk, labels = sub(" ", "\n", colnames(m)), tick = FALSE,
+       cex.axis = 0.85, padj = 0.5)
+  axis(2, at = 1:nm, labels = nama_id(rev(rownames(m))), las = 1, tick = FALSE)
+  batas <- mean(range(z))
+  for (i in 1:nk) {
+    for (j in 1:nm) {
+      text(i, j, sprintf("%.1f", z[i, j]), cex = 0.95,
+           col = if (z[i, j] > batas) "white" else "black")
+    }
+  }
+  box()
+}
+
+# 3. Panel kecil: satu kotak per komoditas, Lampung vs Sumatera Selatan
+gambar_panel <- function(x, main = NULL) {
+  d    <- x@data
+  kom  <- DAFTAR_KOMODITAS[DAFTAR_KOMODITAS %in% d$komoditas]
+  prov <- sort(unique(d$provinsi))
+  warna <- hcl.colors(length(prov), "Dark 3")
+  n <- length(kom)
+  op <- par(mfrow = c(ceiling(n / 4), min(4, n)),
+            mar = c(3, 4, 2, 0.5), oma = c(0, 0, 3, 0))
+  on.exit(par(op))
+
+  for (k in kom) {
+    dk   <- d[d$komoditas == k, ]
+    rata <- aggregate(harga ~ provinsi + tanggal, data = dk, FUN = mean)
+    plot(range(rata$tanggal), range(rata$harga), type = "n", xlab = "",
+         ylab = "Rp ribu/kg", yaxt = "n", main = nama_id(k))
+    ticks <- pretty(range(rata$harga))
+    axis(2, at = ticks, labels = format_ribu(ticks), las = 1)
+    blok_imputasi(dk)
+    for (i in seq_along(prov)) {
+      r <- rata[rata$provinsi == prov[i], ]
+      r <- r[order(r$tanggal), ]
+      lines(r$tanggal, r$harga, col = warna[i], lwd = 1.8)
+    }
+    if (k == kom[1]) {
+      legend("topleft", bty = "n", cex = 0.85,
+             legend = c(prov, "Hasil imputasi"),
+             col = c(warna, "grey85"),
+             lwd = c(rep(2, length(prov)), NA),
+             pch = c(rep(NA, length(prov)), 15), pt.cex = 2)
+    }
+  }
+  if (is.null(main)) main <- "Harga rata-rata per provinsi, delapan komoditas"
+  mtext(main, outer = TRUE, line = 1, font = 2)
+}
+
+# 4. Harga per pasar dengan bulan pencilan (dari perubahan bulanan) ditandai
+gambar_pencilan <- function(x, komoditas, metode, ambang, main = NULL) {
+  p <- perubahan_bulanan(x@data)
+  p <- p[p$komoditas == komoditas, ]
+  tanda <- suppressWarnings(
+    deteksi_outlier(p$perubahan, metode = metode, ambang = ambang))
+
+  if (is.null(main)) {
+    main <- paste0("Pencilan perubahan bulanan: ", tolower(nama_id(komoditas)),
+                   " (metode ", metode, ")")
+  }
+  op <- par(mar = c(4.5, 4.5, 3, 1)); on.exit(par(op))
+  yr <- range(p$harga)
+  plot(range(p$tanggal), c(yr[1] - 0.15 * diff(yr), yr[2]), type = "n",
+       xlab = "Tanggal", ylab = "Harga (Rp ribu/kg)", yaxt = "n", main = main)
+  ticks <- pretty(yr)
+  axis(2, at = ticks, labels = format_ribu(ticks), las = 1)
+  blok_imputasi(p)
+  for (psr in unique(p$pasar)) {
+    r <- p[p$pasar == psr, ]
+    r <- r[order(r$tanggal), ]
+    lines(r$tanggal, r$harga, col = rgb(0.35, 0.35, 0.35, 0.55), lwd = 1)
+  }
+  points(p$tanggal[tanda], p$harga[tanda], pch = 19, col = "#d1495b", cex = 1.1)
+  legend("bottom", bty = "n", ncol = 3, cex = 0.9,
+         legend = c("Harga per pasar",
+                    paste0("Pencilan (", sum(tanda), ")"), "Hasil imputasi"),
+         col = c(rgb(0.35, 0.35, 0.35, 0.55), "#d1495b", "grey85"),
+         lwd = c(1, NA, NA), pch = c(NA, 19, 15), pt.cex = c(1, 1.1, 2))
+}
+
+# 5. Harga asli (samar) dan hasil penghalusan EMA per provinsi
+gambar_ema <- function(x, komoditas, alpha, main = NULL) {
+  hasil <- haluskan(x, komoditas = komoditas, tingkat = "provinsi", alpha = alpha)
+  dk    <- x@data[x@data$komoditas == komoditas, ]
+  wil   <- sort(unique(hasil$wilayah))
+  warna <- hcl.colors(length(wil), "Dark 3")
+
+  if (is.null(main)) {
+    main <- paste0("Harga ", tolower(nama_id(komoditas)), " dan EMA (alpha = ",
+                   format(alpha, decimal.mark = ","), ")")
+  }
+  op <- par(mar = c(4.5, 4.5, 3, 1)); on.exit(par(op))
+  yr <- range(hasil$harga)
+  plot(range(hasil$tanggal), c(yr[1] - 0.22 * diff(yr), yr[2]), type = "n",
+       xlab = "Tanggal", ylab = "Harga (Rp ribu/kg)", yaxt = "n", main = main)
+  ticks <- pretty(yr)
+  axis(2, at = ticks, labels = format_ribu(ticks), las = 1)
+  blok_imputasi(dk)
+  for (i in seq_along(wil)) {
+    r <- hasil[hasil$wilayah == wil[i], ]
+    lines(r$tanggal, r$harga, col = adjustcolor(warna[i], alpha.f = 0.35), lwd = 1.2)
+    lines(r$tanggal, r$ema, col = warna[i], lwd = 2.5)
+  }
+  legend("bottom", bty = "n", ncol = 2, cex = 0.9,
+         legend = c(paste(wil, "(EMA)"), "Harga asli (samar)", "Hasil imputasi"),
+         col = c(warna, "grey60", "grey85"),
+         lwd = c(rep(2.5, length(wil)), 1.2, NA),
+         pch = c(rep(NA, length(wil)), NA, 15), pt.cex = 2)
+}
+
+# 6. Dua ukuran "bergejolak": CV harga vs simpangan baku perubahan bulanan
+gambar_volatilitas <- function(x, main = NULL) {
+  d   <- x@data
+  ag  <- agregat_wilayah(d, tingkat = "semua")
+  cvk <- setNames(ag$cv, ag$komoditas)
+  p   <- perubahan_bulanan(d)
+  sdp <- tapply(p$perubahan, p$komoditas, sd, na.rm = TRUE)[names(cvk)]
+  urut <- names(sort(cvk))             # CV terbesar tampil paling atas
+  cvk <- cvk[urut]; sdp <- sdp[urut]
+
+  op <- par(mfrow = c(1, 2), mar = c(4, 8, 3, 1), oma = c(0, 0, 2, 0))
+  on.exit(par(op))
+  b <- barplot(cvk, horiz = TRUE, names.arg = nama_id(urut), las = 1,
+               col = "#1b6ca8", border = NA, xlim = c(0, max(cvk) * 1.2),
+               xlab = "%", main = "CV harga")
+  text(cvk, b, sprintf("%.1f", cvk), pos = 4, cex = 0.9)
+  b <- barplot(sdp, horiz = TRUE, names.arg = nama_id(urut), las = 1,
+               col = "#d1495b", border = NA, xlim = c(0, max(sdp) * 1.2),
+               xlab = "%", main = "SD perubahan bulanan")
+  text(sdp, b, sprintf("%.1f", sdp), pos = 4, cex = 0.9)
+  if (is.null(main)) {
+    main <- "Dua ukuran gejolak harga (urutan mengikuti CV)"
+  }
+  mtext(main, outer = TRUE, line = 0, font = 2)
+}
+```
+
+## Method `plot` dengan argumen `jenis`
+
+```{r visual-metode}
+setMethod("plot", signature(x = "harga_pangan", y = "missing"),
+  function(x, y,
+           jenis = c("garis", "heatmap_cv", "panel", "pencilan", "ema",
+                     "volatilitas"),
+           komoditas = "Rice (medium quality)",
+           tingkat = c("provinsi", "kota"),
+           metode = c("zscore", "iqr"), ambang = NULL, alpha = 0.3,
+           main = NULL, ...) {
+    # argumen yang diisi pemanggil (dicek sebelum match.arg mengubah nilainya)
+    diisi <- c(komoditas = !missing(komoditas), tingkat = !missing(tingkat),
+               metode = !missing(metode), ambang = !missing(ambang),
+               alpha = !missing(alpha))
+    jenis   <- match.arg(jenis)
+    tingkat <- match.arg(tingkat)
+    metode  <- match.arg(metode)
+
+    dipakai <- switch(jenis,
+      garis    = c("komoditas", "tingkat"),
+      pencilan = c("komoditas", "metode", "ambang"),
+      ema      = c("komoditas", "alpha"),
+      character(0))                      # heatmap_cv, panel, volatilitas
+    abaikan <- setdiff(names(diisi)[diisi], dipakai)
+    if (length(abaikan) > 0) {
+      warning("Argumen ", paste(abaikan, collapse = ", "),
+              " tidak dipakai pada jenis = \"", jenis, "\"", call. = FALSE)
+    }
+    if (jenis %in% c("garis", "pencilan", "ema")) cek_komoditas(x@data, komoditas)
+
+    switch(jenis,
+      garis       = gambar_garis(x, komoditas, tingkat, main, ...),
+      heatmap_cv  = gambar_heatmap_cv(x, main),
+      panel       = gambar_panel(x, main),
+      pencilan    = gambar_pencilan(x, komoditas, metode, ambang, main),
+      ema         = gambar_ema(x, komoditas, alpha, main),
+      volatilitas = gambar_volatilitas(x, main))
+    invisible(x)
+  })
+```
+
+## `simpan_gambar()`: menyimpan grafik beresolusi tinggi
+
+```{r visual-simpan}
+simpan_gambar <- function(x, file, lebar = 10, tinggi = 6, resolusi = 300, ...) {
+  if (!is(x, "harga_pangan")) stop("'x' harus objek harga_pangan")
+  if (!is.character(file) || length(file) != 1 ||
+      !grepl("\\.png$", file, ignore.case = TRUE)) {
+    stop("'file' harus berupa satu nama file berakhiran .png")
+  }
+  if (!is.numeric(c(lebar, tinggi, resolusi)) ||
+      any(c(lebar, tinggi, resolusi) <= 0)) {
+    stop("'lebar', 'tinggi', dan 'resolusi' harus angka positif")
+  }
+  dir.create(dirname(file), showWarnings = FALSE, recursive = TRUE)
+  png(file, width = lebar, height = tinggi, units = "in", res = resolusi)
+  on.exit(dev.off())
+  plot(x, ...)
+  invisible(file)
+}
+```
+
+## Pengujian Bagian 5
+
+### 1. Garis harga
+
+```{r uji-visual-garis, fig.width=8, fig.height=4.5}
+plot(hp4)
+plot(hp4, komoditas = "Eggs", tingkat = "kota")
+```
+
+### 2. Heatmap CV
+
+```{r uji-visual-heatmap, fig.width=7, fig.height=4.5}
+plot(hp4, jenis = "heatmap_cv")
+```
+
+### 3. Panel delapan komoditas
+
+```{r uji-visual-panel, fig.width=12, fig.height=6}
+plot(hp4, jenis = "panel")
+```
+
+### 4. Pencilan
+
+```{r uji-visual-pencilan, fig.width=9, fig.height=5}
+plot(hp4, jenis = "pencilan", komoditas = "Garlic (medium)")
+plot(hp4, jenis = "pencilan", komoditas = "Onions (shallot, medium)",
+     metode = "iqr")
+```
+
+### 5. EMA dan blok imputasi
+
+```{r uji-visual-ema, fig.width=9, fig.height=5}
+plot(hp4, jenis = "ema", komoditas = "Rice (medium quality)", alpha = 0.2)
+```
+
+### 6. Dua ukuran gejolak
+
+```{r uji-visual-volatilitas, fig.width=10, fig.height=4.5}
+plot(hp4, jenis = "volatilitas")
+```
+
+### Pengujian validasi dan penyimpanan
+
+```{r uji-visual-validasi}
+uji("Plot garis: komoditas tidak ada", plot(hp4, komoditas = "Cabai"))
+uji("Plot: jenis tidak tersedia", plot(hp4, jenis = "pie"))
+uji("Plot pencilan: komoditas tidak ada", plot(hp4, jenis = "pencilan", komoditas = "Cabai"))
+uji("Plot ema: alpha di luar batas", plot(hp4, jenis = "ema", alpha = 2))
+uji("Simpan: bukan objek harga_pangan", simpan_gambar(data_final, "gambar/x.png"))
+uji("Simpan: ekstensi salah", simpan_gambar(hp4, "gambar/x.jpg"))
+uji("Simpan: ukuran negatif", simpan_gambar(hp4, "gambar/x.png", lebar = -1))
+```
+
+#### Peringatan untuk argumen yang tidak dipakai
+
+```{r uji-visual-peringatan}
+peringatan <- tryCatch(plot(hp4, jenis = "panel", komoditas = "Eggs"),
+                       warning = function(w) conditionMessage(w))
+cat("Peringatan:", peringatan, "\n")
+```
+
+#### Menyimpan seluruh grafik dengan `simpan_gambar()`
+
+```{r uji-visual-simpan}
+simpan_gambar(hp4, "gambar/01_garis_beras.png", jenis = "garis")
+simpan_gambar(hp4, "gambar/02_heatmap_cv.png", lebar = 8, tinggi = 5, jenis = "heatmap_cv")
+simpan_gambar(hp4, "gambar/03_panel_komoditas.png", lebar = 14, tinggi = 7, jenis = "panel")
+simpan_gambar(hp4, "gambar/04_pencilan_bawang_putih.png", jenis = "pencilan",
+              komoditas = "Garlic (medium)")
+simpan_gambar(hp4, "gambar/05_ema_beras.png", jenis = "ema", alpha = 0.2)
+simpan_gambar(hp4, "gambar/06_volatilitas.png", lebar = 11, tinggi = 5, jenis = "volatilitas")
+cat("Tersimpan:", paste(list.files("gambar", pattern = "^0"), collapse = ", "), "\n")
+```
+
+# Bagian 6: Audit Data
+
+## Fungsi 10: `tambah_era()`
+
+```{r fungsi-era}
+# ------------------------------------------------------------------------------
+# 10. tambah_era
+# Tujuan : menambah kolom 'era' berdasarkan tanggal pengamatan.
+# Argumen: data           = data.frame dengan kolom 'tanggal' (Date)
+#          awal_peralihan = tanggal awal era peralihan (bawaan "2024-02-01")
+#          awal_actual    = tanggal awal era actual (bawaan "2024-06-01")
+# Output : data yang sama dengan tambahan kolom 'era'
+#          ("aggregate", "peralihan", atau "actual")
+# ------------------------------------------------------------------------------
+tambah_era <- function(data,
+                       awal_peralihan = "2024-02-01",
+                       awal_actual    = "2024-06-01") {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  if (!"tanggal" %in% names(data)) stop("Kolom 'tanggal' tidak ditemukan")
+  if (!inherits(data$tanggal, "Date")) stop("Kolom 'tanggal' harus bertipe Date")
+
+  awal_peralihan <- tryCatch(as.Date(awal_peralihan), error = function(e) NA)
+  awal_actual    <- tryCatch(as.Date(awal_actual), error = function(e) NA)
+  if (is.na(awal_peralihan) || is.na(awal_actual)) {
+    stop("Tanggal batas era tidak valid")
+  }
+  if (awal_peralihan >= awal_actual) {
+    stop("'awal_peralihan' harus lebih awal daripada 'awal_actual'")
+  }
+
+  data$era <- ifelse(data$tanggal < awal_peralihan, "aggregate",
+                     ifelse(data$tanggal < awal_actual, "peralihan", "actual"))
+  return(data)
+}
+```
+
+## Fungsi 11: `tandai_stale()`
+
+```{r fungsi-stale}
+# ------------------------------------------------------------------------------
+# 11. tandai_stale
+# Tujuan : menandai deret harga identik yang panjang (minimal min_deret
+#          observasi berurutan) pada satu seri pasar x komoditas.
+# Argumen: data      = data.frame dengan kolom tanggal, pasar, komoditas, harga
+#                      (dan 'diimputasi' bila ada; baris imputasi diabaikan)
+#          min_deret = panjang deret minimal (bawaan 6)
+#          ringkas   = FALSE mengembalikan data dengan kolom 'stale';
+#                      TRUE mengembalikan tabel deret (pasar, komoditas, harga,
+#                      panjang, awal, akhir)
+# Output : data.frame (lihat 'ringkas')
+# ------------------------------------------------------------------------------
+tandai_stale <- function(data, min_deret = 6, ringkas = FALSE) {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  wajib <- c("tanggal", "pasar", "komoditas", "harga")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!is.numeric(min_deret) || length(min_deret) != 1 || is.na(min_deret) ||
+      min_deret < 2) {
+    stop("'min_deret' harus satu angka minimal 2")
+  }
+  if (!is.logical(ringkas) || length(ringkas) != 1 || is.na(ringkas)) {
+    stop("'ringkas' harus TRUE atau FALSE")
+  }
+
+  asli <- !is.na(data$harga)
+  if ("diimputasi" %in% names(data)) asli <- asli & !data$diimputasi
+
+  data$stale <- FALSE
+  kunci <- paste(data$pasar, data$komoditas, sep = "||")
+  deret <- list()
+
+  for (k in unique(kunci)) {
+    idx <- which(kunci == k & asli)
+    if (length(idx) < min_deret) next
+    idx <- idx[order(data$tanggal[idx])]
+
+    r      <- rle(data$harga[idx])
+    akhir  <- cumsum(r$lengths)
+    awal   <- akhir - r$lengths + 1
+    panjang <- which(r$lengths >= min_deret)
+
+    for (j in panjang) {
+      data$stale[idx[awal[j]:akhir[j]]] <- TRUE
+      deret[[length(deret) + 1]] <- data.frame(
+        pasar     = data$pasar[idx[1]],
+        komoditas = data$komoditas[idx[1]],
+        harga     = r$values[j],
+        panjang   = r$lengths[j],
+        awal      = data$tanggal[idx[awal[j]]],
+        akhir     = data$tanggal[idx[akhir[j]]],
+        stringsAsFactors = FALSE)
+    }
+  }
+
+  if (!ringkas) return(data)
+
+  if (length(deret) == 0) {
+    return(data.frame(pasar = character(0), komoditas = character(0),
+                      harga = numeric(0), panjang = integer(0),
+                      awal = as.Date(character(0)), akhir = as.Date(character(0)),
+                      stringsAsFactors = FALSE))
+  }
+  hasil <- do.call(rbind, deret)
+  hasil <- hasil[order(-hasil$panjang, hasil$pasar, hasil$komoditas), ]
+  rownames(hasil) <- NULL
+  return(hasil)
+}
+```
+
+## Fungsi 12: `deviasi_antarpasar()`
+
+```{r fungsi-deviasi}
+# ------------------------------------------------------------------------------
+# 12. deviasi_antarpasar
+# Tujuan : menghitung deviasi harga tiap pasar terhadap median seluruh pasar
+#          pada bulan dan komoditas yang sama.
+# Argumen: data       = data.frame dengan kolom tanggal, pasar, komoditas, harga
+#          hanya_asli = TRUE membuang baris hasil imputasi (bawaan)
+#          ringkas    = FALSE menambah kolom 'deviasi' pada data;
+#                       TRUE mengembalikan ringkasan per pasar
+#          komoditas  = NULL (semua) atau vektor komoditas (hanya untuk ringkas)
+#          ambang     = batas |deviasi| (pecahan) untuk dihitung sebagai
+#                       penyimpangan besar; bawaan 0.4 (40%)
+# Output : data.frame; bila ringkas = TRUE kolomnya pasar, n_obs, rata_deviasi
+#          (%), rata_mutlak (%), n_di_atas_ambang
+# ------------------------------------------------------------------------------
+deviasi_antarpasar <- function(data, hanya_asli = TRUE, ringkas = FALSE,
+                               komoditas = NULL, ambang = 0.4) {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  wajib <- c("tanggal", "pasar", "komoditas", "harga")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!is.logical(hanya_asli) || length(hanya_asli) != 1 || is.na(hanya_asli)) {
+    stop("'hanya_asli' harus TRUE atau FALSE")
+  }
+  if (!is.logical(ringkas) || length(ringkas) != 1 || is.na(ringkas)) {
+    stop("'ringkas' harus TRUE atau FALSE")
+  }
+  if (!is.numeric(ambang) || length(ambang) != 1 || is.na(ambang) || ambang <= 0) {
+    stop("'ambang' harus satu angka positif")
+  }
+
+  asli <- !is.na(data$harga)
+  if (hanya_asli && "diimputasi" %in% names(data)) asli <- asli & !data$diimputasi
+
+  bulan       <- format(data$tanggal, "%Y-%m")
+  harga_pakai <- ifelse(asli, data$harga, NA_real_)
+  median_bln  <- ave(harga_pakai, data$komoditas, bulan,
+                     FUN = function(v) median(v, na.rm = TRUE))
+  data$deviasi <- harga_pakai / median_bln - 1
+
+  if (!ringkas) return(data)
+
+  if (!is.null(komoditas)) {
+    asing <- setdiff(komoditas, unique(data$komoditas))
+    if (length(asing) > 0) {
+      stop("Komoditas tidak ditemukan: ", paste(asing, collapse = ", "))
+    }
+    data <- data[data$komoditas %in% komoditas, ]
+  }
+  data <- data[!is.na(data$deviasi), ]
+  if (nrow(data) == 0) stop("Tidak ada data setelah penyaringan")
+
+  hasil <- do.call(rbind, lapply(split(data, data$pasar), function(x) {
+    data.frame(pasar            = x$pasar[1],
+               n_obs            = nrow(x),
+               rata_deviasi     = 100 * mean(x$deviasi),
+               rata_mutlak      = 100 * mean(abs(x$deviasi)),
+               n_di_atas_ambang = sum(abs(x$deviasi) > ambang),
+               stringsAsFactors = FALSE)
+  }))
+  hasil <- hasil[order(-hasil$rata_mutlak), ]
+  rownames(hasil) <- NULL
+  return(hasil)
+}
+```
+
+## Fungsi 13: `selisih_wilayah()`
+
+```{r fungsi-selisih}
+# ------------------------------------------------------------------------------
+# 13. selisih_wilayah
+# Tujuan : menghitung selisih rata-rata harga antar dua provinsi per komoditas.
+# Argumen: data           = data.frame dengan kolom provinsi, pasar, komoditas,
+#                           harga (dan 'diimputasi' bila pakai_imputasi = FALSE)
+#          komoditas      = NULL (semua) atau vektor komoditas
+#          abaikan_pasar  = NULL atau vektor nama pasar yang dikeluarkan
+#          wilayah        = dua nama provinsi (bawaan Lampung, Sumatera Selatan)
+#          pakai_imputasi = FALSE membuang baris hasil imputasi
+# Output : data.frame dengan kolom komoditas, rata_a, rata_b, selisih_rp,
+#          selisih_pct (wilayah[1] terhadap wilayah[2])
+# ------------------------------------------------------------------------------
+selisih_wilayah <- function(data, komoditas = NULL, abaikan_pasar = NULL,
+                            wilayah = c("Lampung", "Sumatera Selatan"),
+                            pakai_imputasi = TRUE) {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  wajib <- c("provinsi", "pasar", "komoditas", "harga")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!is.character(wilayah) || length(wilayah) != 2 || wilayah[1] == wilayah[2]) {
+    stop("'wilayah' harus berisi dua nama provinsi yang berbeda")
+  }
+  asing <- setdiff(wilayah, unique(data$provinsi))
+  if (length(asing) > 0) {
+    stop("Provinsi tidak ditemukan: ", paste(asing, collapse = ", "))
+  }
+
+  if (!pakai_imputasi) {
+    if (!"diimputasi" %in% names(data)) stop("Kolom 'diimputasi' tidak ditemukan")
+    data <- data[!data$diimputasi, ]
+  }
+  if (!is.null(abaikan_pasar)) {
+    asing <- setdiff(abaikan_pasar, unique(data$pasar))
+    if (length(asing) > 0) {
+      stop("Pasar tidak ditemukan: ", paste(asing, collapse = ", "))
+    }
+    data <- data[!data$pasar %in% abaikan_pasar, ]
+  }
+  if (!is.null(komoditas)) {
+    asing <- setdiff(komoditas, unique(data$komoditas))
+    if (length(asing) > 0) {
+      stop("Komoditas tidak ditemukan: ", paste(asing, collapse = ", "))
+    }
+    data <- data[data$komoditas %in% komoditas, ]
+  }
+  data <- data[data$provinsi %in% wilayah, ]
+
+  hasil <- lapply(sort(unique(data$komoditas)), function(k) {
+    d <- data[data$komoditas == k, ]
+    a <- d$harga[d$provinsi == wilayah[1]]
+    b <- d$harga[d$provinsi == wilayah[2]]
+    if (length(a) == 0 || length(b) == 0) return(NULL)
+    data.frame(komoditas   = k,
+               rata_a      = mean(a, na.rm = TRUE),
+               rata_b      = mean(b, na.rm = TRUE),
+               selisih_rp  = mean(a, na.rm = TRUE) - mean(b, na.rm = TRUE),
+               selisih_pct = 100 * (mean(a, na.rm = TRUE) - mean(b, na.rm = TRUE)) /
+                 mean(b, na.rm = TRUE),
+               stringsAsFactors = FALSE)
+  })
+  hasil <- do.call(rbind, hasil)
+  if (is.null(hasil)) stop("Tidak ada komoditas yang ada di kedua wilayah")
+  rownames(hasil) <- NULL
+  return(hasil)
+}
+```
+
+## Pengujian Bagian 6
+
+### `tambah_era()`
+
+```{r uji-era}
+d_era <- tambah_era(data_final)
+asli  <- !d_era$diimputasi
+
+cat("Baris asli per era:\n")
+print(table(d_era$era[asli]))
+cat("\nSemua baris era peralihan hasil imputasi:",
+    all(d_era$diimputasi[d_era$era == "peralihan"]), "\n")
+cat("Era aggregate/actual sama dengan penanda asli:",
+    all(d_era$era[asli] == d_era$penanda[asli]), "\n")
+```
+
+#### Ukuran per era
+
+```{r uji-era-ukuran}
+asli_era <- d_era[!d_era$diimputasi & d_era$era != "peralihan", ]
+
+kel500 <- tapply(asli_era$harga %% 500 == 0, asli_era$era, mean) * 100
+cat("Harga kelipatan Rp500 (%):\n")
+print(round(kel500, 1))
+
+cv_era <- sapply(c("aggregate", "actual"), function(e) {
+  a <- agregat_wilayah(asli_era[asli_era$era == e, ], tingkat = "semua")
+  setNames(a$cv, a$komoditas)
+})
+cat("\nCV rata-rata per pasar (%) menurut era:\n")
+print(round(cv_era, 2))
+```
+
+#### Selisih antarwilayah menurut era
+
+```{r uji-era-selisih}
+kom_era <- c("Onions (shallot, medium)", "Meat (chicken)", "Oil (vegetable)")
+sel_era <- sapply(c("aggregate", "actual"), function(e) {
+  s <- selisih_wilayah(asli_era[asli_era$era == e, ], komoditas = kom_era)
+  setNames(s$selisih_pct, s$komoditas)
+})
+cat("Selisih Lampung terhadap Sumatera Selatan (%):\n")
+print(round(sel_era, 1))
+```
+
+#### Masukan salah pada `tambah_era()`
+
+```{r uji-era-salah}
+uji("Era: data bukan data.frame", tambah_era(1:3))
+uji("Era: tanggal bukan Date",
+    tambah_era(transform(data_final, tanggal = as.character(tanggal))))
+uji("Era: batas terbalik",
+    tambah_era(data_final, awal_peralihan = "2024-06-01", awal_actual = "2024-02-01"))
+uji("Era: tanggal batas tidak valid", tambah_era(data_final, awal_actual = "bukan tanggal"))
+```
+
+### `tandai_stale()`
+
+```{r uji-stale}
+d_stale <- tandai_stale(data_final)
+n_asli  <- sum(!d_stale$diimputasi)
+deret   <- tandai_stale(data_final, ringkas = TRUE)
+
+cat("Observasi asli dalam deret >= 6:", sum(d_stale$stale),
+    sprintf("dari %d (%.1f%%)\n", n_asli, 100 * sum(d_stale$stale) / n_asli))
+cat("Jumlah deret:", nrow(deret), "\n")
+cat("Baris imputasi yang ditandai stale:",
+    sum(d_stale$stale & d_stale$diimputasi), "\n\n")
+
+cat("Persentase observasi stale per komoditas:\n")
+pers_stale <- tapply(d_stale$stale[!d_stale$diimputasi],
+                     d_stale$komoditas[!d_stale$diimputasi], mean) * 100
+print(round(sort(pers_stale, decreasing = TRUE), 1))
+
+cat("\nLima deret terpanjang (panjang = jumlah bulan teramati):\n")
+tampil <- head(deret, 5)
+tampil$awal  <- format(tampil$awal, "%Y-%m")
+tampil$akhir <- format(tampil$akhir, "%Y-%m")
+print(tampil, row.names = FALSE)
+```
+
+#### Masukan salah pada `tandai_stale()`
+
+```{r uji-stale-salah}
+uji("Stale: min_deret terlalu kecil", tandai_stale(data_final, min_deret = 1))
+uji("Stale: ringkas bukan logical", tandai_stale(data_final, ringkas = "ya"))
+uji("Stale: kolom harga tidak ada",
+    tandai_stale(data_final[, setdiff(names(data_final), "harga")]))
+```
+
+### `deviasi_antarpasar()`
+
+```{r uji-deviasi}
+dev_pasar <- deviasi_antarpasar(data_final, ringkas = TRUE)
+dev_pasar$rata_deviasi <- round(dev_pasar$rata_deviasi, 1)
+dev_pasar$rata_mutlak  <- round(dev_pasar$rata_mutlak, 1)
+cat("Deviasi terhadap median pasar (%), baris asli, semua komoditas:\n")
+print(dev_pasar, row.names = FALSE)
+
+cat("\nBulan dengan |deviasi| > 40% pada bawang putih dan bawang merah:\n")
+for (k in c("Garlic (medium)", "Onions (shallot, medium)")) {
+  x <- deviasi_antarpasar(data_final, ringkas = TRUE, komoditas = k)
+  cat(k, ":", paste(x$pasar, x$n_di_atas_ambang, sep = " = ", collapse = "; "), "\n")
+}
+```
+
+#### Masukan salah pada `deviasi_antarpasar()`
+
+```{r uji-deviasi-salah}
+uji("Deviasi: ambang negatif", deviasi_antarpasar(data_final, ambang = -1))
+uji("Deviasi: komoditas tidak ada",
+    deviasi_antarpasar(data_final, ringkas = TRUE, komoditas = "Cabai"))
+uji("Deviasi: hanya_asli bukan logical", deviasi_antarpasar(data_final, hanya_asli = 1))
+```
+
+### `selisih_wilayah()`: dengan dan tanpa Pasar Cinde
+
+```{r uji-selisih}
+s_semua <- selisih_wilayah(data_final)
+s_tanpa <- selisih_wilayah(data_final, abaikan_pasar = "Pasar Cinde")
+
+tabel9 <- data.frame(komoditas   = s_semua$komoditas,
+                     tujuh_pasar = round(s_semua$selisih_pct, 2),
+                     tanpa_cinde = round(s_tanpa$selisih_pct, 2))
+tabel9$perubahan <- tabel9$tanpa_cinde - tabel9$tujuh_pasar
+tabel9 <- tabel9[order(tabel9$tujuh_pasar), ]
+print(tabel9, row.names = FALSE)
+
+cat("\nBeras: Lampung Rp", round(s_semua$rata_a[s_semua$komoditas == "Rice (medium quality)"]),
+    "| Sumatera Selatan Rp", round(s_semua$rata_b[s_semua$komoditas == "Rice (medium quality)"]),
+    "| selisih Rp", round(s_semua$selisih_rp[s_semua$komoditas == "Rice (medium quality)"]), "\n")
+```
+
+#### Masukan salah pada `selisih_wilayah()`
+
+```{r uji-selisih-salah}
+uji("Selisih: pasar tidak ada", selisih_wilayah(data_final, abaikan_pasar = "Pasar X"))
+uji("Selisih: provinsi tidak ada",
+    selisih_wilayah(data_final, wilayah = c("Lampung", "Jawa Barat")))
+uji("Selisih: dua wilayah sama",
+    selisih_wilayah(data_final, wilayah = c("Lampung", "Lampung")))
+uji("Selisih: pakai_imputasi = FALSE tanpa kolom diimputasi",
+    selisih_wilayah(data_bersih, pakai_imputasi = FALSE))
+```
+
+# Bagian 7: Uji Sensitivitas terhadap Imputasi
+
+## Fungsi 14: `imputasi_carry_forward()`
+
+```{r fungsi-carry}
+# ------------------------------------------------------------------------------
+# 14. imputasi_carry_forward
+# Tujuan : mengisi harga hilang dengan harga terakhir yang ada pada seri yang
+#          sama (pasar x komoditas).
+# Argumen: data = keluaran lengkapi_bulan()
+# Output : data.frame dengan tambahan kolom 'diimputasi' (TRUE untuk nilai buatan);
+#          bulan hilang di awal seri tidak bisa diisi dan tetap NA (ada peringatan)
+# ------------------------------------------------------------------------------
+imputasi_carry_forward <- function(data) {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  wajib <- c("tanggal", "pasar", "komoditas", "harga")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!any(is.na(data$harga))) warning("Tidak ada nilai hilang yang perlu diisi")
+
+  data <- data[order(data$pasar, data$komoditas, data$tanggal), ]
+  data$diimputasi <- FALSE
+  kunci <- paste(data$pasar, data$komoditas, sep = "||")
+  n_awal_kosong <- 0
+
+  for (k in unique(kunci)) {
+    idx    <- which(kunci == k)
+    h      <- data$harga[idx]
+    kosong <- is.na(h)
+    if (!any(kosong)) next
+
+    # indeks observasi terakhir yang ada (0 bila belum ada sama sekali)
+    terakhir <- cummax(ifelse(kosong, 0L, seq_along(h)))
+    isi      <- kosong & terakhir > 0
+    n_awal_kosong <- n_awal_kosong + sum(kosong & terakhir == 0)
+
+    h[isi] <- h[terakhir[isi]]
+    data$harga[idx]            <- h
+    data$diimputasi[idx[isi]]  <- TRUE
+  }
+  if (n_awal_kosong > 0) {
+    warning(n_awal_kosong, " nilai di awal seri tidak bisa diisi (tetap NA)")
+  }
+
+  data <- data[order(data$tanggal, data$provinsi, data$kota,
+                     data$pasar, data$komoditas), ]
+  rownames(data) <- NULL
+  return(data)
+}
+```
+
+## Fungsi 15: `uji_sensitivitas_imputasi()`
+
+```{r fungsi-sensitivitas}
+# ------------------------------------------------------------------------------
+# 15. uji_sensitivitas_imputasi
+# Tujuan : membandingkan empat perlakuan bulan hilang (hanya data asli,
+#          interpolasi, median tahunan, carry-forward).
+# Argumen: data               = keluaran lengkapi_bulan() (ada kolom 'ada_data')
+#          komoditas_korelasi = komoditas untuk korelasi antar provinsi
+#          wilayah            = dua nama provinsi
+# Output : list berisi
+#          selisih  = matriks selisih antarwilayah (%), komoditas x perlakuan
+#          cv       = matriks CV rata-rata per pasar (%), komoditas x perlakuan
+#          korelasi = data.frame korelasi tingkat dan perubahan bulanan
+#          ringkasan = rentang terbesar antarperlakuan dan komoditas yang
+#                      berpindah peringkat CV
+# ------------------------------------------------------------------------------
+uji_sensitivitas_imputasi <- function(data,
+                                      komoditas_korelasi = "Rice (medium quality)",
+                                      wilayah = c("Lampung", "Sumatera Selatan")) {
+  if (!is.data.frame(data)) stop("'data' harus berupa data.frame")
+  wajib <- c("tanggal", "tahun", "provinsi", "pasar", "komoditas", "harga",
+             "ada_data")
+  hilang <- setdiff(wajib, names(data))
+  if (length(hilang) > 0) {
+    stop("Kolom wajib tidak ditemukan: ", paste(hilang, collapse = ", "))
+  }
+  if (!any(is.na(data$harga))) {
+    stop("Data tidak memiliki bulan hilang; gunakan keluaran lengkapi_bulan()")
+  }
+  if (!is.character(komoditas_korelasi) || length(komoditas_korelasi) != 1 ||
+      !komoditas_korelasi %in% data$komoditas) {
+    stop("'komoditas_korelasi' tidak ditemukan pada data")
+  }
+
+  asli <- data[data$ada_data, ]
+  asli$diimputasi <- FALSE
+  perlakuan <- list(
+    asli           = asli,
+    interpolasi    = imputasi_harga(data, metode = "interpolasi"),
+    median_tahunan = imputasi_harga(data, metode = "median_tahunan"),
+    carry_forward  = imputasi_carry_forward(data)
+  )
+
+  komod <- sort(unique(data$komoditas))
+
+  selisih <- sapply(perlakuan, function(d) {
+    s <- selisih_wilayah(d, wilayah = wilayah)
+    setNames(s$selisih_pct, s$komoditas)[komod]
+  })
+  cv <- sapply(perlakuan, function(d) {
+    a <- agregat_wilayah(d, tingkat = "semua")
+    setNames(a$cv, a$komoditas)[komod]
+  })
+
+  # Korelasi rata-rata harga bulanan per provinsi, pada deret bulan penuh
+  awal  <- as.Date(format(min(data$tanggal), "%Y-%m-01"))
+  akhir <- as.Date(format(max(data$tanggal), "%Y-%m-01"))
+  bulan <- format(seq(awal, akhir, by = "month"), "%Y-%m")
+  ubah  <- function(v) (v[-1] - v[-length(v)]) / v[-length(v)] * 100
+
+  korelasi <- do.call(rbind, lapply(names(perlakuan), function(n) {
+    d <- perlakuan[[n]]
+    d <- d[d$komoditas == komoditas_korelasi, ]
+    d$bulan <- format(d$tanggal, "%Y-%m")
+    rata <- function(w) tapply(d$harga[d$provinsi == w],
+                               d$bulan[d$provinsi == w], mean)[bulan]
+    a <- rata(wilayah[1]); b <- rata(wilayah[2])
+    ok <- !is.na(a) & !is.na(b)
+    pa <- ubah(a); pb <- ubah(b)
+    ok2 <- !is.na(pa) & !is.na(pb)
+    data.frame(perlakuan     = n,
+               kor_tingkat   = cor(a[ok], b[ok]),
+               kor_perubahan = cor(pa[ok2], pb[ok2]),
+               n_perubahan   = sum(ok2),
+               stringsAsFactors = FALSE)
+  }))
+
+  rentang   <- function(m) apply(m, 1, function(v) diff(range(v)))
+  peringkat <- apply(cv, 2, function(v) rank(-v, ties.method = "min"))
+  berpindah <- rownames(peringkat)[apply(peringkat, 1,
+                                         function(r) length(unique(r)) > 1)]
+
+  ringkasan <- list(selisih_rentang_maks = max(rentang(selisih)),
+                    cv_rentang_maks      = max(rentang(cv)),
+                    peringkat_cv         = peringkat,
+                    komoditas_berpindah  = berpindah)
+
+  return(list(selisih = selisih, cv = cv, korelasi = korelasi,
+              ringkasan = ringkasan))
+}
+```
+
+## Pengujian Bagian 7
+
+### `imputasi_carry_forward()`
+
+```{r uji-carry}
+d_cf  <- imputasi_carry_forward(data_lengkap)
+d_med <- imputasi_harga(data_lengkap, metode = "median_tahunan")
+
+cat("Nilai diisi:", sum(d_cf$diimputasi), "| masih kosong:", sum(is.na(d_cf$harga)), "\n")
+cat("Jumlah nilai diisi sama dengan interpolasi:",
+    sum(d_cf$diimputasi) == sum(data_final$diimputasi), "\n\n")
+
+contoh <- function(d) {
+  x <- d[d$pasar == "Pasar Smep" & d$komoditas == "Rice (medium quality)" &
+           d$tanggal >= as.Date("2023-12-01") & d$tanggal <= as.Date("2024-07-31"), ]
+  x$harga
+}
+perbandingan <- data.frame(
+  bulan          = format(data_final$tanggal[data_final$pasar == "Pasar Smep" &
+    data_final$komoditas == "Rice (medium quality)" &
+    data_final$tanggal >= as.Date("2023-12-01") &
+    data_final$tanggal <= as.Date("2024-07-31")], "%Y-%m"),
+  interpolasi    = round(contoh(data_final)),
+  median_tahunan = round(contoh(d_med)),
+  carry_forward  = round(contoh(d_cf)))
+print(perbandingan, row.names = FALSE)
+```
+
+#### Masukan salah pada `imputasi_carry_forward()`
+
+```{r uji-carry-salah}
+uji("Carry-forward: data bukan data.frame", imputasi_carry_forward(1:3))
+uji("Carry-forward: kolom pasar tidak ada",
+    imputasi_carry_forward(data_lengkap[, setdiff(names(data_lengkap), "pasar")]))
+```
+
+### `uji_sensitivitas_imputasi()`
+
+```{r uji-sensitivitas}
+sens <- uji_sensitivitas_imputasi(data_lengkap)
+
+cat("Selisih Lampung terhadap Sumatera Selatan (%) menurut perlakuan:\n")
+print(round(sens$selisih, 2))
+cat("\nRentang terbesar antarperlakuan (poin persentase):",
+    round(sens$ringkasan$selisih_rentang_maks, 2), "\n")
+```
+
+#### CV rata-rata menurut perlakuan
+
+```{r uji-sensitivitas-cv}
+cat("CV rata-rata per pasar (%) menurut perlakuan:\n")
+print(round(sens$cv, 2))
+cat("\nPerubahan CV terbesar antarperlakuan (poin persentase):",
+    round(sens$ringkasan$cv_rentang_maks, 2), "\n")
+
+cat("\nPeringkat CV (1 = paling bergejolak):\n")
+print(sens$ringkasan$peringkat_cv)
+cat("\nKomoditas yang berpindah peringkat:",
+    if (length(sens$ringkasan$komoditas_berpindah) == 0) "tidak ada"
+    else paste(sens$ringkasan$komoditas_berpindah, collapse = ", "), "\n")
+```
+
+#### Korelasi harga beras antar provinsi
+
+```{r uji-sensitivitas-korelasi}
+cat("Korelasi harga beras Lampung - Sumatera Selatan:\n")
+kor <- sens$korelasi
+kor$kor_tingkat   <- round(kor$kor_tingkat, 3)
+kor$kor_perubahan <- round(kor$kor_perubahan, 3)
+print(kor, row.names = FALSE)
+```
+
+#### Masukan salah pada `uji_sensitivitas_imputasi()`
+
+```{r uji-sensitivitas-salah}
+uji("Sensitivitas: data tanpa bulan hilang (data_final)",
+    uji_sensitivitas_imputasi(data_final))
+uji("Sensitivitas: komoditas korelasi tidak ada",
+    uji_sensitivitas_imputasi(data_lengkap, komoditas_korelasi = "Cabai"))
+uji("Sensitivitas: kolom ada_data tidak ada",
+    uji_sensitivitas_imputasi(data_lengkap[, setdiff(names(data_lengkap), "ada_data")]))
+```
