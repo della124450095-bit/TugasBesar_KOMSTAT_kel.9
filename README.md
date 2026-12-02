@@ -1,38 +1,51 @@
-# Analisis Dinamika dan Volatilitas Harga Pangan di Provinsi Lampung dan Sumatera Selatan (2020–2026)
+# Analisis Dinamika Harga Komoditas Pangan di Provinsi Lampung dan Sumatera Selatan Melalui Implementasi Pengembangan Pemrograman Fungsi R
 
-![Poster Penelitian](Poster_9_RA.png)
-
-> **Catatan:** Sesuaikan nama file gambar poster di atas (misalnya `Poster_9_RA.png` atau `Poster_9_RA.jpg`) dengan nama file poster yang ada di repositori ini.
-
----
-
-## Informasi Kelompok
-
-* **Mata Kuliah:** Komputasi Statistika (RA)
-* **Program Studi:** Sains Data — Institut Teknologi Sumatera (ITERA)
-* **Kelompok:** 9
-* **Tahun Ajaran:** 2026/2027 Ganjil
-
-| No | Nama Lengkap | NIM | Peran / Kontribusi |
-| :-: | :--- | :---: | :--- |
-| 1 | Djofy Prianda Banu | `[Isi NIM]` | Pengembangan Arsitektur Fungsi R, Kelas S4 & Analisis |
-| 2 | Queenta `[Nama Lengkap]` | `124450059` | Prapemrosesan Data, Imputasi & Visualisasi |
-| 3 | Della `[Nama Lengkap]` | `124450095` | Penyusunan Laporan, Poster & Dokumentasi Repositori |
-| 4 | `[Nama Anggota 4]` | `[Isi NIM]` | Audit Data & Pengujian Validasi |
-| 5 | `[Nama Anggota 5]` | `[Isi NIM]` | Analisis Sensitivitas & Sintesis Hasil |
+> **Tugas Besar Komputasi Statistik (`SD-2531003`) — Kelas RA**  
+> Program Studi Sains Data, Fakultas Sains, Institut Teknologi Sumatera (ITERA) — 2026
 
 ---
 
-## Ringkasan Proyek dan Dataset
+## Informasi Kelompok 9 (RA)
 
-Proyek ini mengembangkan paket fungsi R terstruktur berbasis pemrograman berorientasi objek (**kelas S4 `harga_pangan`**) untuk menganalisis dinamika harga eceran delapan komoditas pangan strategis di **Provinsi Lampung** dan **Provinsi Sumatera Selatan** pada periode **Januari 2020 – November 2026**.
+| No | Nama Lengkap | NIM |
+| :-: | :--- | :---: |
+| 1 | **Queenta Thifaal Nabila** | `124450059` |
+| 2 | **Wielman Itolo Halawa** | `124450072` |
+| 3 | **Della Ainisa Fitri** | `124450095` |
+| 4 | **Djofy Prianda Banu** | `124450117` |
+
+**Dosen Pengampu:**
+* Mika Alvionita S, S.Si., M.Si.
+* Yoga Aji Sukma, S.Mat., M.Stat.
+* Yustida Bellini, M.Kom.
+* Linda Rassiyanti, S.Si., M.Si.
+
+---
+
+## Dokumen dan Luaran Proyek
+
+Seluruh berkas luaran tugas besar tersedia langsung di repositori ini:
+
+* **Poster Penelitian:** [Lihat / Unduh Poster (`Poster_9_RA.pdf`)](Poster_9_RA.pdf)
+* **Laporan Lengkap:** [Unduh Laporan (`Laporan_9_RA.docx`)](Laporan_9_RA.docx)
+* **Salindia Presentasi:** [Lihat / Unduh PPT (`PPT_9_RA.pdf`)](PPT_9_RA.pdf)
+* **Video Presentasi:** [Unduh Video (`Video_9_RA.mov`)](Video_9_RA.mov)
+* **Kode Sumber R:** [Buka R Markdown (`codeR_9_RA.Rmd`)](codeR_9_RA.Rmd)
+* **Dataset Bersih:** [Buka Dataset CSV (`Dataset_9_RA.csv`)](Dataset_9_RA.csv)
+
+---
+
+## Ringkasan Penelitian
+
+Penelitian ini mengembangkan rangkaian fungsi R modular, fungsi rekursif, serta pemrograman berorientasi objek berbasis **kelas S3 (`harga_pangan_s3`)** dan **kelas S4 (`harga_pangan`)** menggunakan R dasar (*base R*) tanpa paket tambahan untuk menganalisis dinamika harga bulanan delapan komoditas pangan di Provinsi Lampung dan Sumatera Selatan.
 
 * **Sumber Data:** World Food Programme (WFP) — *Indonesia Food Prices* (`Dataset_9_RA.csv`)
-* **Cakupan Observasi:** 4.368 baris data asli yang dilengkapi menjadi **4.648 baris** panel bulanan penuh (280 titik observasi kosong pada periode Februari–Mei 2024 dan Januari 2026 diisi menggunakan interpolasi linier)
-* **Cakupan Wilayah:**
+* **Periode & Cakupan:** Januari 2020 – November 2026 (83 bulan); terdiri atas **4.368 observasi asli** yang dilengkapi menjadi **4.648 baris** panel bulanan penuh
+* **Penanganan Data Hilang:** Lima bulan yang tidak tersedia pada sumber (Februari–Mei 2024 dan Januari 2026) diisi menggunakan metode interpolasi linear sebanyak **280 nilai (6,0%)**, lalu diuji sensitivitasnya terhadap tiga perlakuan lain (tanpa imputasi, median tahunan, dan *carry-forward*)
+* **Wilayah Pengamatan (2 Provinsi, 4 Kota, 7 Pasar):**
   * **Lampung:** Bandar Lampung (*Pasar Smep*, *Pasar Tugu*), Metro (*Pasar Kopindo*, *Pasar Tejo Agung 24*)
   * **Sumatera Selatan:** Lubuklinggau (*Pasar Inpres Lubuklinggau*), Palembang (*Pasar Cinde*, *Pasar Lemabang*)
-* **Delapan Komoditas Pangan:** Beras (*Rice, medium quality*), Bawang Merah (*Onions, shallot, medium*), Bawang Putih (*Garlic, medium*), Daging Ayam (*Meat, chicken*), Daging Sapi (*Meat, beef, first quality*), Gula Pasir (*Sugar, local*), Minyak Goreng (*Oil, vegetable*), dan Telur Ayam (*Eggs*)
+* **Delapan Komoditas:** Beras (*Rice, medium quality*), Bawang Merah (*Onions, shallot, medium*), Bawang Putih (*Garlic, medium*), Daging Ayam (*Meat, chicken*), Daging Sapi (*Meat, beef, first quality*), Gula Pasir (*Sugar, local*), Minyak Goreng (*Oil, vegetable*), dan Telur Ayam (*Eggs*)
 
 ---
 
@@ -40,14 +53,17 @@ Proyek ini mengembangkan paket fungsi R terstruktur berbasis pemrograman berorie
 
 ```text
 TugasBesar_KOMSTAT_kel.9/
-├── Dataset_9_RA.csv                  # Dataset harga pangan bersih (4.368 baris, 12 kolom)
-├── codeR_9_RA.Rmd                    # Kode lengkap R Markdown (15 fungsi + kelas S4 + pengujian)
-├── Poster_9_RA.pdf                   # Poster hasil penelitian Kelompok 9 RA
-├── Output R/                         # Hasil ekspor grafik resolusi tinggi (300 DPI)
+├── Output R/                         # 6 grafik hasil analisis R (300 DPI)
 │   ├── 01_garis_beras.png
 │   ├── 02_heatmap_cv.png
 │   ├── 03_panel_komoditas.png
 │   ├── 04_pencilan_bawang_putih.png
 │   ├── 05_ema_beras.png
 │   └── 06_volatilitas.png
-└── README.md                         # Dokumentasi utama proyek
+├── Dataset_9_RA.csv                  # Dataset harga pangan bersih (4.368 baris, 12 kolom)
+├── Laporan_9_RA.docx                 # Dokumen laporan lengkap Tugas Besar
+├── PPT_9_RA.pdf                      # Salindia presentasi Kelompok 9 RA
+├── Poster_9_RA.pdf                   # Poster hasil penelitian Kelompok 9 RA
+├── Video_9_RA.mov                    # Video pemaparan hasil
+├── codeR_9_RA.Rmd                    # Kode lengkap R Markdown (15 fungsi + kelas S3/S4 + uji)
+└── README.md                         # Dokumentasi repositori
