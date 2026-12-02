@@ -1,108 +1,53 @@
-# Analisis Dinamika Harga Komoditas Pangan di Provinsi Lampung dan Sumatera Selatan Melalui Implementasi Pengembangan Pemrograman Fungsi R
+# Analisis Dinamika dan Volatilitas Harga Pangan di Provinsi Lampung dan Sumatera Selatan (2020–2026)
 
-<p align="center">
-  <img src="images/poster.png" alt="Poster Tugas Besar Komputasi Statistika Kelompok 9" width="80%">
-</p>
+![Poster Penelitian](Poster_9_RA.png)
 
----
-
-## Pengenalan dan Latar Belakang
-
-Repositori ini merupakan dokumentasi resmi **Tugas Besar Mata Kuliah Komputasi Statistika**, Program Studi Sains Data, Institut Teknologi Sumatera (ITERA). Proyek ini berfokus pada analisis dinamika, pola tren, serta tingkat fluktuasi harga berbagai komoditas pangan strategis di **Provinsi Lampung** dan **Provinsi Sumatera Selatan**.
-
-Stabilitas harga komoditas pangan merupakan salah satu indikator penting dalam menjaga daya beli masyarakat dan ketahanan pangan regional. Perbedaan karakteristik geografis, jalur distribusi, serta musim panen antara Provinsi Lampung dan Sumatera Selatan sering kali memicu disparitas dan volatilitas harga yang beragam pada tiap komoditas. 
-
-Untuk menjawab kebutuhan analisis yang cepat, konsisten, dan dapat direplikasi (*reproducible*), proyek ini menerapkan pendekatan **pengembangan pemrograman fungsi kustom (*custom functions*) menggunakan bahasa pemrograman R**. Dengan pendekatan ini, seluruh alur kerja mulai dari prapemrosesan data (*data wrangling*), perhitungan metrik statistik, hingga pembuatan visualisasi dilakukan secara otomatis dan terstruktur.
-
-### Tujuan Penelitian
-1. Mengembangkan fungsi kustom pada bahasa R untuk mengotomatisasi proses pembersihan data, perhitungan statistik deskriptif, dan analisis volatilitas harga pangan.
-2. Mengidentifikasi pola pergerakan (tren) dan tingkat fluktuasi harga komoditas pangan di Provinsi Lampung dan Provinsi Sumatera Selatan.
-3. Membandingkan karakteristik serta disparitas harga rata-rata antar kedua provinsi sebagai dasar pemahaman dinamika pasar regional.
+> **Catatan:** Sesuaikan nama file gambar poster di atas (misalnya `Poster_9_RA.png` atau `Poster_9_RA.jpg`) dengan nama file poster yang ada di repositori ini.
 
 ---
 
 ## Informasi Kelompok
 
-* **Mata Kuliah:** Komputasi Statistika
-* **Program Studi:** Sains Data, Institut Teknologi Sumatera (ITERA)
-* **Kelas:** RA
+* **Mata Kuliah:** Komputasi Statistika (RA)
+* **Program Studi:** Sains Data — Institut Teknologi Sumatera (ITERA)
 * **Kelompok:** 9
 * **Tahun Ajaran:** 2026/2027 Ganjil
 
 | No | Nama Lengkap | NIM | Peran / Kontribusi |
 | :-: | :--- | :---: | :--- |
-| 1 | Djofy Prianda Banu | `[Isi NIM]` | `[Misal: Pengembangan Fungsi R & Analisis]` |
-| 2 | Queenta `[Nama Lengkap]` | `124450059` | `[Misal: Prapemrosesan Data & Visualisasi]` |
-| 3 | Della `[Nama Lengkap]` | `124450095` | `[Misal: Penyusunan Laporan & Dokumentasi]` |
-| 4 | `[Nama Anggota 4]` | `[Isi NIM]` | `[Isi Peran]` |
-| 5 | `[Nama Anggota 5]` | `[Isi NIM]` | `[Isi Peran]` |
+| 1 | Djofy Prianda Banu | `[Isi NIM]` | Pengembangan Arsitektur Fungsi R, Kelas S4 & Analisis |
+| 2 | Queenta `[Nama Lengkap]` | `124450059` | Prapemrosesan Data, Imputasi & Visualisasi |
+| 3 | Della `[Nama Lengkap]` | `124450095` | Penyusunan Laporan, Poster & Dokumentasi Repositori |
+| 4 | `[Nama Anggota 4]` | `[Isi NIM]` | Audit Data & Pengujian Validasi |
+| 5 | `[Nama Anggota 5]` | `[Isi NIM]` | Analisis Sensitivitas & Sintesis Hasil |
 
 ---
 
-## Metodologi dan Implementasi Fungsi R
+## Ringkasan Proyek dan Dataset
 
-Seluruh analisis pada `Dataset_9_RA.csv` dijalankan melalui dokumen R Markdown (`codeR_9_RA.Rmd`) dengan tahapan komputasi sebagai berikut:
+Proyek ini mengembangkan paket fungsi R terstruktur berbasis pemrograman berorientasi objek (**kelas S4 `harga_pangan`**) untuk menganalisis dinamika harga eceran delapan komoditas pangan strategis di **Provinsi Lampung** dan **Provinsi Sumatera Selatan** pada periode **Januari 2020 – November 2026**.
 
-1. **Prapemrosesan Data (*Data Wrangling*):** Standardisasi format tanggal, penanganan nilai hilang (*missing values*), serta penyaringan komoditas dan wilayah (Lampung dan Sumatera Selatan).
-2. **Pengembangan Fungsi Statistik Deskriptif:** Pembuatan fungsi R untuk menghitung rata-rata (*mean*), nilai tengah (*median*), nilai minimum-maksimum, standar deviasi, serta koefisien variasi (*coefficient of variation*) sebagai ukuran volatilitas harga.
-3. **Pengembangan Fungsi Visualisasi Otomatis:** Pembuatan fungsi berbasis `ggplot2` untuk menghasilkan grafik deret waktu (*time-series*), distribusi harga (*boxplot*), dan perbandingan antarprovinsi secara seragam tanpa penulisan ulang skrip manual.
-
----
-
-## Cuplikan dan Preview Output
-
-Berikut adalah pratinjau hasil visualisasi dan ringkasan luaran utama yang dihasilkan dari eksekusi pemrograman fungsi R:
-
-### 1. Tren Pergerakan Harga Komoditas Pangan
-<p align="center">
-  <img src="images/output_tren_harga.png" alt="Grafik Tren Pergerakan Harga Komoditas Pangan" width="85%">
-</p>
-<p align="center"><em>Gambar 1. Grafik deret waktu pergerakan harga komoditas pangan di Provinsi Lampung dan Sumatera Selatan.</em></p>
-
-### 2. Perbandingan Harga Rata-Rata Antarprovinsi
-<p align="center">
-  <img src="images/output_perbandingan_provinsi.png" alt="Grafik Perbandingan Harga Antarprovinsi" width="85%">
-</p>
-<p align="center"><em>Gambar 2. Perbandingan distribusi dan rata-rata harga komoditas antara Provinsi Lampung dan Sumatera Selatan.</em></p>
-
-### 3. Ringkasan Statistik Deskriptif dan Volatilitas
-<p align="center">
-  <img src="images/output_statistik_deskriptif.png" alt="Tabel Output Statistik Deskriptif di R" width="85%">
-</p>
-<p align="center"><em>Gambar 3. Cuplikan hasil keluaran fungsi statistik deskriptif dan tingkat volatilitas harga pada R.</em></p>
+* **Sumber Data:** World Food Programme (WFP) — *Indonesia Food Prices* (`Dataset_9_RA.csv`)
+* **Cakupan Observasi:** 4.368 baris data asli yang dilengkapi menjadi **4.648 baris** panel bulanan penuh (280 titik observasi kosong pada periode Februari–Mei 2024 dan Januari 2026 diisi menggunakan interpolasi linier)
+* **Cakupan Wilayah:**
+  * **Lampung:** Bandar Lampung (*Pasar Smep*, *Pasar Tugu*), Metro (*Pasar Kopindo*, *Pasar Tejo Agung 24*)
+  * **Sumatera Selatan:** Lubuklinggau (*Pasar Inpres Lubuklinggau*), Palembang (*Pasar Cinde*, *Pasar Lemabang*)
+* **Delapan Komoditas Pangan:** Beras (*Rice, medium quality*), Bawang Merah (*Onions, shallot, medium*), Bawang Putih (*Garlic, medium*), Daging Ayam (*Meat, chicken*), Daging Sapi (*Meat, beef, first quality*), Gula Pasir (*Sugar, local*), Minyak Goreng (*Oil, vegetable*), dan Telur Ayam (*Eggs*)
 
 ---
 
-## Pembahasan Singkat Output
-
-Berdasarkan hasil eksekusi fungsi R terhadap `Dataset_9_RA.csv` dan pratinjau visualisasi di atas, diperoleh beberapa temuan utama:
-
-* **Dinamika dan Pola Tren Harga:** `[Uraikan secara ringkas komoditas apa yang menunjukkan tren kenaikan paling tajam atau penurunan signifikan selama periode pengamatan di kedua provinsi.]`
-* **Analisis Volatilitas Harga:** `[Jelaskan komoditas mana yang memiliki nilai standar deviasi atau koefisien variasi tertinggi (paling fluktuatif, misalnya cabai/bawang) serta komoditas mana yang harganya cenderung paling stabil (misalnya beras/gula).]`
-* **Perbandingan Lampung dan Sumatera Selatan:** `[Jelaskan perbedaan umum tingkat harga antara Provinsi Lampung dan Sumatera Selatan—misalnya provinsi mana yang cenderung memiliki harga rata-rata lebih tinggi pada komoditas tertentu serta dugaan faktor penyebabnya seperti biaya distribusi atau pasokan lokal.]`
-* **Efektivitas Pemrograman Fungsi R:** Penggunaan fungsi kustom terbukti menyederhanakan proses analisis multikomoditas. Perubahan parameter wilayah atau jenis komoditas dapat dilakukan dengan cepat, menjaga konsistensi format grafik, serta meminimalkan risiko kesalahan komputasi manual.
-
----
-
-## Kesimpulan
-
-Implementasi pengembangan pemrograman fungsi pada bahasa R berhasil memetakan dinamika harga komoditas pangan di Provinsi Lampung dan Sumatera Selatan secara sistematis, terukur, dan mudah direplikasi. Dari sisi substansi data, `[tambahkan 1–2 kalimat kesimpulan utama mengenai komoditas paling fluktuatif dan perbandingan harga kedua provinsi]`. Hasil pemetaan ini diharapkan dapat menjadi gambaran awal dalam memantau stabilitas harga pangan di wilayah Sumatera bagian selatan.
-
----
-
-## Struktur Folder Repositori
+## Struktur Repositori
 
 ```text
 TugasBesar_KOMSTAT_kel.9/
-├── images/
-│   ├── poster.png                       # Versi gambar dari Poster_9_RA.pdf untuk preview
-│   ├── output_tren_harga.png            # Preview grafik tren harga dari R
-│   ├── output_perbandingan_provinsi.png # Preview grafik perbandingan antarprovinsi
-│   └── output_statistik_deskriptif.png  # Preview tabel/output statistik dari R
-├── Dataset_9_RA.csv                     # Dataset harga komoditas pangan Lampung & Sumsel
-├── Laporan_9_RA.docx                    # Laporan lengkap Tugas Besar Komputasi Statistika
-├── PPT_9_RA.pdf                         # Salindia presentasi hasil analisis
-├── Poster_9_RA.pdf                      # Poster infografis penelitian (format PDF)
-├── README.md                            # Dokumentasi utama repositori (tampil di portofolio)
-├── Video_9_RA.mov                       # Video pemaparan Tugas Besar Kelompok 9
-└── codeR_9_RA.Rmd                       # Source code R Markdown (fungsi R, analisis, & visualisasi)
+├── Dataset_9_RA.csv                  # Dataset harga pangan bersih (4.368 baris, 12 kolom)
+├── codeR_9_RA.Rmd                    # Kode lengkap R Markdown (15 fungsi + kelas S4 + pengujian)
+├── Poster_9_RA.pdf                   # Poster hasil penelitian Kelompok 9 RA
+├── Output R/                         # Hasil ekspor grafik resolusi tinggi (300 DPI)
+│   ├── 01_garis_beras.png
+│   ├── 02_heatmap_cv.png
+│   ├── 03_panel_komoditas.png
+│   ├── 04_pencilan_bawang_putih.png
+│   ├── 05_ema_beras.png
+│   └── 06_volatilitas.png
+└── README.md                         # Dokumentasi utama proyek
